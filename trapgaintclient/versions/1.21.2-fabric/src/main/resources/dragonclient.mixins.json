@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.dragonclient.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "client": [
+    "MixinGameRenderer",
+    "MixinGameRendererPostEffectAccessor",
+    "MixinKeyboardZoom",
+    "MixinEntityFreelook",
+    "MixinCameraFreelook",
+    "MixinInGameHud",
+    "MixinInGameOverlayRendererClearWater",
+    "MixinPlayerEntity",
+    "MixinClientPlayerEntity",
+    "MixinMouseZoomScroll",
+    "MixinMouseHandler",
+    "MixinItemModelManagerGearSkins",
+    "MixinChatScreen",
+    "MixinGameOptions",
+    "MixinAbstractClientPlayerEntity",
+    "MixinItemEntityRendererPhysics",
+    "MixinEntityRendererNameTag",
+    "MixinClientWorldVisuals",
+    "MixinPlayerEntityRendererNameTag"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,0 +1,5 @@
+Manifest-Version: 1.0
+Premain-Class: org.trapgaint.client.agent.ClientAgentLoader
+Agent-Class: org.trapgaint.client.agent.ClientAgentLoader
+Can-Redefine-Classes: true
+Can-Retransform-Classes: true

@@ -15,6 +15,7 @@ public class DragonCursorAgent {
                 .transform((builder, typeDescription, classLoader, module, protectionDomain) -> builder
                     .visit(Advice.to(GlfwCreateWindowAdvice.class).on(ElementMatchers.named("glfwCreateWindow")))
                     .visit(Advice.to(GlfwShowWindowAdvice.class).on(ElementMatchers.named("glfwShowWindow")))
+                    .visit(Advice.to(GlfwPollEventsAdvice.class).on(ElementMatchers.named("glfwPollEvents")))
                     .visit(Advice.to(GlfwSetCursorAdvice.class).on(ElementMatchers.named("glfwSetCursor")))
                     .visit(Advice.to(GlfwCreateStandardCursorAdvice.class).on(ElementMatchers.named("glfwCreateStandardCursor")))
                     .visit(Advice.to(GlfwDestroyCursorAdvice.class).on(ElementMatchers.named("glfwDestroyCursor")))
@@ -32,7 +33,6 @@ public class DragonCursorAgent {
         @Advice.OnMethodExit
         public static void onExit() {
             if (System.getProperty("dragon.cursor.lwjgl2.initialized") != null) return;
-            System.setProperty("dragon.cursor.lwjgl2.initialized", "true");
 
             try {
                 String path = System.getProperty("dragon.cursor.image");
@@ -40,21 +40,27 @@ public class DragonCursorAgent {
                     java.io.File file = new java.io.File(path);
                     if (file.exists()) {
                         byte[] bytes = new byte[(int)file.length()];
-                        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) { fis.read(bytes); }
-                        
+                        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+                            int offset = 0;
+                            while (offset < bytes.length) {
+                                int read = fis.read(bytes, offset, bytes.length - offset);
+                                if (read < 0) break;
+                                offset += read;
+                            }
+                        }
+
                         int size = 64;
                         try { size = Integer.parseInt(System.getProperty("dragon.cursor.size", "64")); } catch(Exception e) {}
-                        
+
                         if (bytes.length >= 4 * size * size) {
                             Class<?> bufferUtilsClass = Class.forName("org.lwjgl.BufferUtils");
                             java.nio.IntBuffer intBuffer = (java.nio.IntBuffer) bufferUtilsClass.getMethod("createIntBuffer", int.class).invoke(null, bytes.length / 4);
-                            // Convert RGBA to ARGB and apply Vertical Flip (LWJGL 2 expects bottom-up)
                             for (int y = 0; y < size; y++) {
                                 for (int x = 0; x < size; x++) {
                                     int srcIndex = (y * size + x) * 4;
                                     int destY = size - 1 - y;
                                     int destIndex = destY * size + x;
-                                    
+
                                     int r = bytes[srcIndex] & 0xFF;
                                     int g = bytes[srcIndex + 1] & 0xFF;
                                     int b = bytes[srcIndex + 2] & 0xFF;
@@ -66,12 +72,12 @@ public class DragonCursorAgent {
 
                             Class<?> cursorClass = Class.forName("org.lwjgl.input.Cursor");
                             Class<?> mouseClass = Class.forName("org.lwjgl.input.Mouse");
-                            
-                            // Hotspot is relative to bottom-left in LWJGL 2, so top-left is (0, size - 1)
+
                             Object cursorObj = cursorClass.getConstructor(int.class, int.class, int.class, int.class, int.class, java.nio.IntBuffer.class, java.nio.IntBuffer.class)
                                                           .newInstance(size, size, 0, size - 1, 1, intBuffer, null);
-                                                          
+
                             mouseClass.getMethod("setNativeCursor", cursorClass).invoke(null, cursorObj);
+                            System.setProperty("dragon.cursor.lwjgl2.initialized", "true");
                             if (intBuffer.capacity() < 0) System.out.println("keep-alive");
                         }
                     }
@@ -91,20 +97,27 @@ public class DragonCursorAgent {
         @Advice.OnMethodExit
         public static void onExit(@Advice.Return long windowHandle) {
             if (windowHandle == 0L) return;
-            if (System.getProperty("dragon.cursor.initialized") != null) return;
-            System.setProperty("dragon.cursor.initialized", "true");
+            System.setProperty("dragon.cursor.window.handle", String.valueOf(windowHandle));
+            if (System.getProperty("dragon.cursor.custom.handle") != null) return;
 
             try {
+                int size = 64;
+                try { size = Integer.parseInt(System.getProperty("dragon.cursor.size", "64")); } catch(Exception e) {}
+
                 String path = System.getProperty("dragon.cursor.image");
                 if (path != null) {
                     java.io.File file = new java.io.File(path);
                     if (file.exists()) {
                         byte[] bytes = new byte[(int)file.length()];
-                        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) { fis.read(bytes); }
-                        
-                        int size = 64;
-                        try { size = Integer.parseInt(System.getProperty("dragon.cursor.size", "64")); } catch(Exception e) {}
-                        
+                        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+                            int offset = 0;
+                            while (offset < bytes.length) {
+                                int read = fis.read(bytes, offset, bytes.length - offset);
+                                if (read < 0) break;
+                                offset += read;
+                            }
+                        }
+
                         if (bytes.length >= 4 * size * size) {
                             Class<?> bufferUtilsClass = Class.forName("org.lwjgl.BufferUtils");
                             java.nio.ByteBuffer rgbaBuffer = (java.nio.ByteBuffer) bufferUtilsClass.getMethod("createByteBuffer", int.class).invoke(null, bytes.length);
@@ -113,16 +126,17 @@ public class DragonCursorAgent {
 
                             Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
                             Class<?> imageClass = Class.forName("org.lwjgl.glfw.GLFWImage");
-                            
+
                             Object imageObj = imageClass.getMethod("malloc").invoke(null);
                             imageClass.getMethod("set", int.class, int.class, java.nio.ByteBuffer.class).invoke(imageObj, size, size, rgbaBuffer);
-                            
+
                             long cursorHandle = (Long) glfwClass.getMethod("glfwCreateCursor", imageClass, int.class, int.class).invoke(null, imageObj, 0, 0);
                             if (cursorHandle != 0L) {
                                 System.setProperty("dragon.cursor.custom.handle", String.valueOf(cursorHandle));
-                                glfwClass.getMethod("glfwSetCursor", long.class, long.class).invoke(null, windowHandle, cursorHandle);
+                                // Do NOT call glfwSetCursor here — on macOS the window isn't visible yet
+                                // and the call silently fails. GlfwShowWindowAdvice will apply it.
                             }
-                            
+
                             try { imageClass.getMethod("free").invoke(imageObj); } catch (Exception e) { try { imageClass.getMethod("close").invoke(imageObj); } catch (Exception ignored) { } }
                             if (rgbaBuffer.capacity() < 0) System.out.println("keep-alive");
                         }
@@ -134,11 +148,15 @@ public class DragonCursorAgent {
                     java.io.File file = new java.io.File(pointerPath);
                     if (file.exists()) {
                         byte[] bytes = new byte[(int)file.length()];
-                        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) { fis.read(bytes); }
-                        
-                        int size = 64;
-                        try { size = Integer.parseInt(System.getProperty("dragon.cursor.size", "64")); } catch(Exception e) {}
-                        
+                        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+                            int offset = 0;
+                            while (offset < bytes.length) {
+                                int read = fis.read(bytes, offset, bytes.length - offset);
+                                if (read < 0) break;
+                                offset += read;
+                            }
+                        }
+
                         if (bytes.length >= 4 * size * size) {
                             Class<?> bufferUtilsClass = Class.forName("org.lwjgl.BufferUtils");
                             java.nio.ByteBuffer rgbaBuffer = (java.nio.ByteBuffer) bufferUtilsClass.getMethod("createByteBuffer", int.class).invoke(null, bytes.length);
@@ -147,15 +165,15 @@ public class DragonCursorAgent {
 
                             Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
                             Class<?> imageClass = Class.forName("org.lwjgl.glfw.GLFWImage");
-                            
+
                             Object imageObj = imageClass.getMethod("malloc").invoke(null);
                             imageClass.getMethod("set", int.class, int.class, java.nio.ByteBuffer.class).invoke(imageObj, size, size, rgbaBuffer);
-                            
+
                             long cursorHandle = (Long) glfwClass.getMethod("glfwCreateCursor", imageClass, int.class, int.class).invoke(null, imageObj, 0, 0);
                             if (cursorHandle != 0L) {
                                 System.setProperty("dragon.cursor.pointer.handle", String.valueOf(cursorHandle));
                             }
-                            
+
                             try { imageClass.getMethod("free").invoke(imageObj); } catch (Exception e) { try { imageClass.getMethod("close").invoke(imageObj); } catch (Exception ignored) { } }
                             if (rgbaBuffer.capacity() < 0) System.out.println("keep-alive");
                         }
@@ -176,80 +194,127 @@ public class DragonCursorAgent {
         @Advice.OnMethodExit
         public static void onExit(@Advice.Argument(0) long windowHandle) {
             if (windowHandle == 0L) return;
-            if (System.getProperty("dragon.cursor.initialized") != null) return;
-            System.setProperty("dragon.cursor.initialized", "true");
+            System.setProperty("dragon.cursor.window.handle", String.valueOf(windowHandle));
 
             try {
-                String path = System.getProperty("dragon.cursor.image");
-                if (path != null) {
-                    java.io.File file = new java.io.File(path);
-                    if (file.exists()) {
-                        byte[] bytes = new byte[(int)file.length()];
-                        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) { fis.read(bytes); }
-                        
-                        int size = 64;
-                        try { size = Integer.parseInt(System.getProperty("dragon.cursor.size", "64")); } catch(Exception e) {}
-                        
-                        if (bytes.length >= 4 * size * size) {
-                            Class<?> bufferUtilsClass = Class.forName("org.lwjgl.BufferUtils");
-                            java.nio.ByteBuffer rgbaBuffer = (java.nio.ByteBuffer) bufferUtilsClass.getMethod("createByteBuffer", int.class).invoke(null, bytes.length);
-                            rgbaBuffer.put(bytes);
-                            rgbaBuffer.flip();
+                // Check if cursors were already created by GlfwCreateWindowAdvice
+                long customHandle = 0L;
+                try { customHandle = Long.parseLong(System.getProperty("dragon.cursor.custom.handle", "0")); } catch (Throwable t) {}
 
-                            Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
-                            Class<?> imageClass = Class.forName("org.lwjgl.glfw.GLFWImage");
-                            
-                            Object imageObj = imageClass.getMethod("malloc").invoke(null);
-                            imageClass.getMethod("set", int.class, int.class, java.nio.ByteBuffer.class).invoke(imageObj, size, size, rgbaBuffer);
-                            
-                            long cursorHandle = (Long) glfwClass.getMethod("glfwCreateCursor", imageClass, int.class, int.class).invoke(null, imageObj, 0, 0);
-                            if (cursorHandle != 0L) {
-                                System.setProperty("dragon.cursor.custom.handle", String.valueOf(cursorHandle));
-                                glfwClass.getMethod("glfwSetCursor", long.class, long.class).invoke(null, windowHandle, cursorHandle);
+                if (customHandle == 0L) {
+                    // GlfwCreateWindowAdvice didn't create cursors — try here (window is now visible)
+                    int size = 64;
+                    try { size = Integer.parseInt(System.getProperty("dragon.cursor.size", "64")); } catch(Exception e) {}
+
+                    String path = System.getProperty("dragon.cursor.image");
+                    if (path != null) {
+                        java.io.File file = new java.io.File(path);
+                        if (file.exists()) {
+                            byte[] bytes = new byte[(int)file.length()];
+                            try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+                                int offset = 0;
+                                while (offset < bytes.length) {
+                                    int read = fis.read(bytes, offset, bytes.length - offset);
+                                    if (read < 0) break;
+                                    offset += read;
+                                }
                             }
-                            
-                            try { imageClass.getMethod("free").invoke(imageObj); } catch (Exception e) { try { imageClass.getMethod("close").invoke(imageObj); } catch (Exception ignored) { } }
-                            if (rgbaBuffer.capacity() < 0) System.out.println("keep-alive");
+
+                            if (bytes.length >= 4 * size * size) {
+                                Class<?> bufferUtilsClass = Class.forName("org.lwjgl.BufferUtils");
+                                java.nio.ByteBuffer rgbaBuffer = (java.nio.ByteBuffer) bufferUtilsClass.getMethod("createByteBuffer", int.class).invoke(null, bytes.length);
+                                rgbaBuffer.put(bytes);
+                                rgbaBuffer.flip();
+
+                                Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
+                                Class<?> imageClass = Class.forName("org.lwjgl.glfw.GLFWImage");
+
+                                Object imageObj = imageClass.getMethod("malloc").invoke(null);
+                                imageClass.getMethod("set", int.class, int.class, java.nio.ByteBuffer.class).invoke(imageObj, size, size, rgbaBuffer);
+
+                                long cursorHandleNew = (Long) glfwClass.getMethod("glfwCreateCursor", imageClass, int.class, int.class).invoke(null, imageObj, 0, 0);
+                                if (cursorHandleNew != 0L) {
+                                    System.setProperty("dragon.cursor.custom.handle", String.valueOf(cursorHandleNew));
+                                    customHandle = cursorHandleNew;
+                                    glfwClass.getMethod("glfwSetCursor", long.class, long.class).invoke(null, windowHandle, cursorHandleNew);
+                                }
+
+                                try { imageClass.getMethod("free").invoke(imageObj); } catch (Exception e) { try { imageClass.getMethod("close").invoke(imageObj); } catch (Exception ignored) { } }
+                                if (rgbaBuffer.capacity() < 0) System.out.println("keep-alive");
+                            }
                         }
                     }
-                }
 
-                String pointerPath = System.getProperty("dragon.pointer.image");
-                if (pointerPath != null) {
-                    java.io.File file = new java.io.File(pointerPath);
-                    if (file.exists()) {
-                        byte[] bytes = new byte[(int)file.length()];
-                        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) { fis.read(bytes); }
-                        
-                        int size = 64;
-                        try { size = Integer.parseInt(System.getProperty("dragon.cursor.size", "64")); } catch(Exception e) {}
-                        
-                        if (bytes.length >= 4 * size * size) {
-                            Class<?> bufferUtilsClass = Class.forName("org.lwjgl.BufferUtils");
-                            java.nio.ByteBuffer rgbaBuffer = (java.nio.ByteBuffer) bufferUtilsClass.getMethod("createByteBuffer", int.class).invoke(null, bytes.length);
-                            rgbaBuffer.put(bytes);
-                            rgbaBuffer.flip();
-
-                            Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
-                            Class<?> imageClass = Class.forName("org.lwjgl.glfw.GLFWImage");
-                            
-                            Object imageObj = imageClass.getMethod("malloc").invoke(null);
-                            imageClass.getMethod("set", int.class, int.class, java.nio.ByteBuffer.class).invoke(imageObj, size, size, rgbaBuffer);
-                            
-                            long cursorHandle = (Long) glfwClass.getMethod("glfwCreateCursor", imageClass, int.class, int.class).invoke(null, imageObj, 0, 0);
-                            if (cursorHandle != 0L) {
-                                System.setProperty("dragon.cursor.pointer.handle", String.valueOf(cursorHandle));
+                    String pointerPath = System.getProperty("dragon.pointer.image");
+                    if (pointerPath != null) {
+                        java.io.File file = new java.io.File(pointerPath);
+                        if (file.exists()) {
+                            byte[] bytes = new byte[(int)file.length()];
+                            try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+                                int offset = 0;
+                                while (offset < bytes.length) {
+                                    int read = fis.read(bytes, offset, bytes.length - offset);
+                                    if (read < 0) break;
+                                    offset += read;
+                                }
                             }
-                            
-                            try { imageClass.getMethod("free").invoke(imageObj); } catch (Exception e) { try { imageClass.getMethod("close").invoke(imageObj); } catch (Exception ignored) { } }
-                            if (rgbaBuffer.capacity() < 0) System.out.println("keep-alive");
+
+                            if (bytes.length >= 4 * size * size) {
+                                Class<?> bufferUtilsClass = Class.forName("org.lwjgl.BufferUtils");
+                                java.nio.ByteBuffer rgbaBuffer = (java.nio.ByteBuffer) bufferUtilsClass.getMethod("createByteBuffer", int.class).invoke(null, bytes.length);
+                                rgbaBuffer.put(bytes);
+                                rgbaBuffer.flip();
+
+                                Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
+                                Class<?> imageClass = Class.forName("org.lwjgl.glfw.GLFWImage");
+
+                                Object imageObj = imageClass.getMethod("malloc").invoke(null);
+                                imageClass.getMethod("set", int.class, int.class, java.nio.ByteBuffer.class).invoke(imageObj, size, size, rgbaBuffer);
+
+                                long cursorHandleNew = (Long) glfwClass.getMethod("glfwCreateCursor", imageClass, int.class, int.class).invoke(null, imageObj, 0, 0);
+                                if (cursorHandleNew != 0L) {
+                                    System.setProperty("dragon.cursor.pointer.handle", String.valueOf(cursorHandleNew));
+                                }
+
+                                try { imageClass.getMethod("free").invoke(imageObj); } catch (Exception e) { try { imageClass.getMethod("close").invoke(imageObj); } catch (Exception ignored) { } }
+                                if (rgbaBuffer.capacity() < 0) System.out.println("keep-alive");
+                            }
                         }
                     }
+                } else {
+                    // Cursors exist — just apply the custom cursor to the now-visible window
+                    Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
+                    glfwClass.getMethod("glfwSetCursor", long.class, long.class).invoke(null, windowHandle, customHandle);
                 }
             } catch (Throwable t) {
                 try {
                     java.io.PrintWriter pw = new java.io.PrintWriter(new java.io.FileWriter(System.getProperty("user.home") + "/dragon_cursor_error.txt", true));
                     pw.println("GlfwShowWindowAdvice Exception:");
+                    t.printStackTrace(pw);
+                    pw.close();
+                } catch (Exception ex) {}
+            }
+        }
+    }
+
+    public static class GlfwPollEventsAdvice {
+        @Advice.OnMethodExit
+        public static void onExit() {
+            try {
+                long windowHandle = Long.parseLong(System.getProperty("dragon.cursor.window.handle", "0"));
+                long customHandle = Long.parseLong(System.getProperty("dragon.cursor.custom.handle", "0"));
+                if (windowHandle == 0L || customHandle == 0L) return;
+
+                int tick = Integer.parseInt(System.getProperty("dragon.cursor.apply.tick", "0"));
+                if (tick > 20) return;
+                System.setProperty("dragon.cursor.apply.tick", String.valueOf(tick + 1));
+
+                Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
+                glfwClass.getMethod("glfwSetCursor", long.class, long.class).invoke(null, windowHandle, customHandle);
+            } catch (Throwable t) {
+                try {
+                    java.io.PrintWriter pw = new java.io.PrintWriter(new java.io.FileWriter(System.getProperty("user.home") + "/dragon_cursor_error.txt", true));
+                    pw.println("GlfwPollEventsAdvice Exception:");
                     t.printStackTrace(pw);
                     pw.close();
                 } catch (Exception ex) {}
@@ -265,7 +330,7 @@ public class DragonCursorAgent {
                 long pointerHandle = Long.parseLong(System.getProperty("dragon.cursor.pointer.handle", "0"));
                 long stdArrowHandle = Long.parseLong(System.getProperty("dragon.cursor.standard.arrow.handle", "0"));
                 long stdHandHandle = Long.parseLong(System.getProperty("dragon.cursor.standard.hand.handle", "0"));
-                
+
                 if (cursorHandle == 0L && customHandle != 0L) {
                     cursorHandle = customHandle;
                 } else if (stdArrowHandle != 0L && cursorHandle == stdArrowHandle && customHandle != 0L) {

@@ -1,0 +1,178 @@
+name: Build Dragon Client Multi-Version
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'versions/**'
+      - '.github/workflows/**'
+      - 'gradle.properties'
+      - 'root.gradle.kts'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: Get version
+        id: version
+        run: |
+          # Read the release version from gradle.properties (plain version=x.y.z)
+          VERSION=$(awk -F= '/^version=/{print $2; exit}' gradle.properties | tr -d '[:space:]')
+          if [ -z "$VERSION" ]; then
+            echo "Failed to resolve version from gradle.properties"
+            exit 1
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Using version: $VERSION"
+
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        minecraft: ['1.21.1', '1.21.3', '1.21.4', '1.21.5', '1.21.8', '1.21.9', '1.21.10', '1.21.11']
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      
+      - name: Setup Gradle
+        uses: gradle/gradle-build-action@v3
+      
+      - name: Update version in gradle.properties
+        run: |
+          cd versions/${{ matrix.minecraft }}-fabric
+          sed -i "s/mod_version=.*/mod_version=${{ needs.version.outputs.version }}/" gradle.properties
+      
+      - name: Build with Gradle
+        run: |
+          chmod +x gradlew
+          ./gradlew :${{ matrix.minecraft }}-fabric:build
+      
+      - name: Rename JAR
+        run: |
+          cd versions/${{ matrix.minecraft }}-fabric/build/libs
+          TARGET="dragon-client-${{ matrix.minecraft }}-${{ needs.version.outputs.version }}.jar"
+          # Only rename if the file doesn't already have the correct name
+          if [ ! -f "$TARGET" ]; then
+            shopt -s nullglob
+            MATCHES=(dragon-client-${{ matrix.minecraft }}-*.jar)
+            if [ ${#MATCHES[@]} -eq 0 ]; then
+              echo "No built jar found for Minecraft ${{ matrix.minecraft }}"
+              ls -la
+              exit 1
+            fi
+            mv "${MATCHES[0]}" "$TARGET"
+          fi
+      
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dragon-client-${{ matrix.minecraft }}
+          path: versions/${{ matrix.minecraft }}-fabric/build/libs/dragon-client-${{ matrix.minecraft }}-${{ needs.version.outputs.version }}.jar
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      
+      - name: Create version manifest
+        run: |
+          cat > artifacts/versions.json << EOF
+          {
+            "version": "${{ needs.version.outputs.version }}",
+            "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "minecraft_versions": {
+              "1.21.1": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}/dragon-client-1.21.1-${{ needs.version.outputs.version }}.jar",
+                "sha256": "$(sha256sum artifacts/dragon-client-1.21.1/dragon-client-1.21.1-${{ needs.version.outputs.version }}.jar | cut -d' ' -f1)"
+              },
+              "1.21.3": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}/dragon-client-1.21.3-${{ needs.version.outputs.version }}.jar",
+                "sha256": "$(sha256sum artifacts/dragon-client-1.21.3/dragon-client-1.21.3-${{ needs.version.outputs.version }}.jar | cut -d' ' -f1)"
+              },
+              "1.21.4": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}/dragon-client-1.21.4-${{ needs.version.outputs.version }}.jar",
+                "sha256": "$(sha256sum artifacts/dragon-client-1.21.4/dragon-client-1.21.4-${{ needs.version.outputs.version }}.jar | cut -d' ' -f1)"
+              },
+              "1.21.5": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}/dragon-client-1.21.5-${{ needs.version.outputs.version }}.jar",
+                "sha256": "$(sha256sum artifacts/dragon-client-1.21.5/dragon-client-1.21.5-${{ needs.version.outputs.version }}.jar | cut -d' ' -f1)"
+              },
+              "1.21.9": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}/dragon-client-1.21.9-${{ needs.version.outputs.version }}.jar",
+                "sha256": "$(sha256sum artifacts/dragon-client-1.21.9/dragon-client-1.21.9-${{ needs.version.outputs.version }}.jar | cut -d' ' -f1)"
+              },
+              "1.21.8": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}/dragon-client-1.21.8-${{ needs.version.outputs.version }}.jar",
+                "sha256": "$(sha256sum artifacts/dragon-client-1.21.8/dragon-client-1.21.8-${{ needs.version.outputs.version }}.jar | cut -d' ' -f1)"
+              },
+              "1.21.10": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}/dragon-client-1.21.10-${{ needs.version.outputs.version }}.jar",
+                "sha256": "$(sha256sum artifacts/dragon-client-1.21.10/dragon-client-1.21.10-${{ needs.version.outputs.version }}.jar | cut -d' ' -f1)"
+              },
+              "1.21.11": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}/dragon-client-1.21.11-${{ needs.version.outputs.version }}.jar",
+                "sha256": "$(sha256sum artifacts/dragon-client-1.21.11/dragon-client-1.21.11-${{ needs.version.outputs.version }}.jar | cut -d' ' -f1)"
+              }
+            }
+          }
+          EOF
+      
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          name: Dragon Client v${{ needs.version.outputs.version }}
+          body: |
+            ## Dragon Client v${{ needs.version.outputs.version }}
+            
+            Auto-generated release with builds for Minecraft 1.21.1 through 1.21.11
+            
+            ### Supported Versions
+            - Minecraft 1.21.1
+            - Minecraft 1.21.3
+            - Minecraft 1.21.4
+            - Minecraft 1.21.5
+            - Minecraft 1.21.8
+            - Minecraft 1.21.9
+            - Minecraft 1.21.10
+            - Minecraft 1.21.11
+            
+            ### Installation
+            Download the JAR for your Minecraft version and place it in your mods folder.
+          files: |
+            artifacts/dragon-client-1.21.1/dragon-client-1.21.1-${{ needs.version.outputs.version }}.jar
+            artifacts/dragon-client-1.21.3/dragon-client-1.21.3-${{ needs.version.outputs.version }}.jar
+            artifacts/dragon-client-1.21.4/dragon-client-1.21.4-${{ needs.version.outputs.version }}.jar
+            artifacts/dragon-client-1.21.5/dragon-client-1.21.5-${{ needs.version.outputs.version }}.jar
+            artifacts/dragon-client-1.21.8/dragon-client-1.21.8-${{ needs.version.outputs.version }}.jar
+            artifacts/dragon-client-1.21.9/dragon-client-1.21.9-${{ needs.version.outputs.version }}.jar
+            artifacts/dragon-client-1.21.10/dragon-client-1.21.10-${{ needs.version.outputs.version }}.jar
+            artifacts/dragon-client-1.21.11/dragon-client-1.21.11-${{ needs.version.outputs.version }}.jar
+            artifacts/versions.json
+          draft: false
+          prerelease: false

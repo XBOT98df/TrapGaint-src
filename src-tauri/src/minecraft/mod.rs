@@ -135,6 +135,8 @@ pub struct LaunchOptions {
     pub pointer_image_base64: Option<String>,
     pub cursor_agent_jar_path: Option<String>,
     pub panorama_agent_jar_path: Option<String>,
+    pub client_agent_jar_path: Option<String>,
+    pub loader_type: Option<String>,
 }
 
 impl MinecraftLauncher {
@@ -563,7 +565,12 @@ impl MinecraftLauncher {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn preferred_java_arch_for_version(version_id: &str) -> Option<JavaArchitecture> {
         if Self::get_required_java_version(version_id) == 8 {
-            Some(JavaArchitecture::X86_64)
+            // On Apple Silicon, Java 8 must run as ARM64. The x86_64 LWJGL 2.9
+            // natives crash on modern macOS (26+), so we use the ARM64 Zulu JDK 8
+            // together with the patched ARM64 LWJGL 2 natives. The only exception
+            // (x86_64-only native mods such as physics-mod) is handled earlier in
+            // preferred_java_arch_for_launch_version via version_requires_x86_java_runtime.
+            Some(JavaArchitecture::Arm64)
         } else {
             None
         }
@@ -2110,16 +2117,44 @@ impl MinecraftLauncher {
 
             if let Ok(output) = test_result {
                 if output.status.success() {
-                    progress_callback(0.04, format!("Java {} already installed!", java_version));
-                    return Ok(());
+                    // On Apple Silicon, an existing runtime may be the wrong architecture
+                    // (e.g. a previously-installed x86_64 Java 8). It still "runs" under
+                    // Rosetta, so a plain -version check passes — but we need the native
+                    // ARM64 build so the patched ARM64 LWJGL 2 natives load. If the arch
+                    // doesn't match, fall through to delete + re-download.
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    let arch_ok = {
+                        let actual = Self::detect_java_architecture(&java_exe.to_string_lossy());
+                        matches!(actual, JavaArchitecture::Arm64)
+                    };
+                    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+                    let arch_ok = true;
+
+                    if arch_ok {
+                        progress_callback(
+                            0.04,
+                            format!("Java {} already installed!", java_version),
+                        );
+                        return Ok(());
+                    }
+                    progress_callback(
+                        0.01,
+                        format!(
+                            "Reinstalling Java {} as native ARM64 for Apple Silicon...",
+                            java_version
+                        ),
+                    );
+                    let _ = std::fs::remove_dir_all(&runtime_dir);
                 }
             }
             // Java exists but broken - delete and re-download
-            progress_callback(
-                0.01,
-                format!("Repairing Java {} installation...", java_version),
-            );
-            let _ = std::fs::remove_dir_all(&runtime_dir);
+            if runtime_dir.exists() {
+                progress_callback(
+                    0.01,
+                    format!("Repairing Java {} installation...", java_version),
+                );
+                let _ = std::fs::remove_dir_all(&runtime_dir);
+            }
         }
 
         std::fs::create_dir_all(&runtime_dir).map_err(|e| e.to_string())?;
@@ -2568,18 +2603,32 @@ impl MinecraftLauncher {
                 return Err("Failed to extract Java".to_string());
             }
 
-            // For Zulu Java 8, the structure might be different - check and fix
-            if java_version == 8 {
-                let contents_home = runtime_dir.join("Contents").join("Home");
-                if contents_home.exists() {
-                    // Move Contents/Home/* to runtime_dir
-                    if let Ok(entries) = std::fs::read_dir(&contents_home) {
-                        for entry in entries.flatten() {
-                            let dest = runtime_dir.join(entry.file_name());
-                            let _ = std::fs::rename(entry.path(), dest);
+            // For Zulu Java 8 (and any macOS JDK bundle), the binary may not land
+            // directly at runtime_dir/bin/java. The Zulu tarball strips down to a
+            // bundle layout containing `Home/`, `Info.plist`, `MacOS/`, etc. — so the
+            // real JDK lives at runtime_dir/Home/* (or runtime_dir/Contents/Home/*).
+            // Flatten whichever layout we got so runtime_dir/bin/java exists.
+            if java_version == 8 && !runtime_dir.join("bin").join("java").exists() {
+                let candidates = [
+                    runtime_dir.join("Home"),
+                    runtime_dir.join("Contents").join("Home"),
+                ];
+                for home in candidates {
+                    if home.join("bin").join("java").exists() {
+                        if let Ok(entries) = std::fs::read_dir(&home) {
+                            for entry in entries.flatten() {
+                                let dest = runtime_dir.join(entry.file_name());
+                                let _ = std::fs::rename(entry.path(), dest);
+                            }
                         }
+                        // Remove the now-empty bundle wrapper dirs.
+                        let _ = std::fs::remove_dir_all(runtime_dir.join("Contents"));
+                        let _ = std::fs::remove_dir_all(runtime_dir.join("Home"));
+                        let _ = std::fs::remove_dir_all(runtime_dir.join("MacOS"));
+                        let _ = std::fs::remove_dir_all(runtime_dir.join("_CodeSignature"));
+                        let _ = std::fs::remove_file(runtime_dir.join("Info.plist"));
+                        break;
                     }
-                    let _ = std::fs::remove_dir_all(runtime_dir.join("Contents"));
                 }
             }
 
@@ -4969,24 +5018,17 @@ impl MinecraftLauncher {
                 log_callback("[INFO] Patching ARM64 natives...".to_string());
                 self.patch_arm64_natives(mc_version_for_natives, effective_version_json)
                     .await?;
-            } else {
-                log_callback(
-                    "[INFO] Skipping ARM64 native patch because the selected Java is x86_64"
-                        .to_string(),
-                );
             }
         }
 
-        // Check if we need to use patched LWJGL 3.3.3 (for ARM64 macOS with LWJGL 3.2.x)
+        // Check if we need to use patched LWJGL 3.3.3 (for macOS with LWJGL 3.2.x)
+        // LWJGL 3.2.1 crashes on modern macOS (26+) with "Cocoa: Failed to find service port
+        // for display" regardless of Java arch (ARM64 or x86_64 via Rosetta).
         let mc_version_str = inherits_from.unwrap_or(&options.version_id);
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(target_os = "macos")]
         let (use_patched_lwjgl, lwjgl_patch_version) = {
-            let needs_patch = prefer_arm64_macos_natives
-                && Self::detect_lwjgl_version(effective_version_json) == 3
+            let needs_patch = Self::detect_lwjgl_version(effective_version_json) == 3
                 && {
-                    // Check if version is pre-1.19 (needs LWJGL patching).
-                    // Use normalized base extraction so snapshots/RC IDs like "26.1-rc-1"
-                    // are parsed as "26.1" (not "1"), preventing incorrect legacy patching.
                     let mc_version = Self::extract_base_minecraft_version(mc_version_str);
                     let (major_version, minor_version, _) =
                         Self::parse_mc_version_numbers(&mc_version);
@@ -5005,8 +5047,19 @@ impl MinecraftLauncher {
             (needs_patch, "3.3.3")
         };
 
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        #[cfg(not(target_os = "macos"))]
         let (use_patched_lwjgl, lwjgl_patch_version) = (false, "3.3.3");
+
+        // On macOS with x86_64 Java, patch LWJGL natives for modern macOS compatibility
+        // (LWJGL 3.2.1 crashes with "Cocoa: Failed to find service port for display")
+        #[cfg(target_os = "macos")]
+        {
+            if use_patched_lwjgl && !prefer_arm64_macos_natives {
+                log_callback("[INFO] Patching LWJGL x86_64 natives for macOS compatibility...".to_string());
+                self.patch_lwjgl3_x86_natives(&version_natives_dir)
+                    .await?;
+            }
+        }
 
         log_callback("[INFO] Checking and downloading missing libraries...".to_string());
 
@@ -5620,7 +5673,65 @@ impl MinecraftLauncher {
         // Build arguments
         let mut args = vec![];
 
-        // Add Dragon Skins JVM agent for custom skin support
+        let is_client_loader = options.loader_type.as_deref() == Some("client");
+
+        // Client loader uses its own agent exclusively - skip skins/cursor/panorama
+        if is_client_loader {
+            let client_agent_dir = self.game_dir.join("TrapGaintClient");
+            let client_agent_dest = client_agent_dir.join("trapgaint-client-agent.jar");
+            let _ = std::fs::create_dir_all(&client_agent_dir);
+
+            let mut resource_candidates = vec![
+                self.game_dir.join("trapgaint-client-agent.jar"),
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join("trapgaint-client-agent.jar"),
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join("../Resources/trapgaint-client-agent.jar"),
+            ];
+
+            if let Some(ref path) = options.client_agent_jar_path {
+                resource_candidates.insert(0, std::path::PathBuf::from(path));
+            }
+
+            let mut agent_refreshed = false;
+            for candidate in &resource_candidates {
+                if candidate.exists() {
+                    match std::fs::copy(candidate, &client_agent_dest) {
+                        Ok(_) => {
+                            agent_refreshed = true;
+                            log_callback(format!("[TrapGaintClient] Agent refreshed from {:?}", candidate));
+                        }
+                        Err(e) => {
+                            log_callback(format!("[TrapGaintClient] Failed to copy agent: {}", e));
+                        }
+                    }
+                    break;
+                }
+            }
+
+            if !agent_refreshed && !client_agent_dest.exists() {
+                log_callback("[TrapGaintClient] Bundled agent resource not found".to_string());
+            }
+
+            if client_agent_dest.exists() {
+                if !args.iter().any(|arg| arg == "-Dnet.bytebuddy.experimental=true") {
+                    args.push("-Dnet.bytebuddy.experimental=true".to_string());
+                }
+                let mc_version = Self::extract_base_minecraft_version(&options.version_id);
+                args.push(format!("-Dtrapgaint.mc.version={}", mc_version));
+                args.push(format!("-javaagent:{}", client_agent_dest.to_string_lossy()));
+                log_callback("[TrapGaintClient] Client agent loaded successfully".to_string());
+            }
+        }
+
+        // Add Dragon Skins JVM agent for custom skin support (skip for Client loader)
+        if !is_client_loader {
         if let Err(error) = self.ensure_agent_installed() {
             log_callback(format!(
                 "[DragonSkins] Agent install check failed: {}",
@@ -5752,7 +5863,8 @@ impl MinecraftLauncher {
         }
 
         // Detect LWJGL version to use correct flags (use parent version for modded)
-        // Add Dragon Panorama Agent for custom loading screen background
+        // Panorama and cursor agents can now run together after narrowing the panorama
+        // LWJGL hook surface to the exact OpenGL/memory classes it needs.
         {
             let panorama_agent_dir = self.game_dir.join("DragonPanorama");
             let panorama_agent_dest = panorama_agent_dir.join("dragon-panorama-agent.jar");
@@ -5816,6 +5928,7 @@ impl MinecraftLauncher {
                 log_callback("[DragonPanorama] Panorama agent loaded successfully".to_string());
             }
         }
+        } // end if !is_client_loader
         let lwjgl_version = Self::detect_lwjgl_version(effective_version_json);
 
         log_callback(format!("[INFO] LWJGL version: {}", lwjgl_version));
@@ -9997,6 +10110,89 @@ impl MinecraftLauncher {
         }
 
         let _ = std::fs::write(&marker_file, "lwjgl-3.3.3");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn patch_lwjgl3_x86_natives(
+        &self,
+        version_natives_dir: &std::path::Path,
+    ) -> Result<(), String> {
+        let marker_file = version_natives_dir.join(".lwjgl_x86_patched");
+        if marker_file.exists() {
+            println!("Patched LWJGL x86_64 natives already present");
+            return Ok(());
+        }
+
+        std::fs::create_dir_all(version_natives_dir).map_err(|e| e.to_string())?;
+
+        let client = reqwest::Client::builder()
+            .user_agent("MinecraftLauncher/1.0")
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        println!("Downloading LWJGL 3.3.3 x86_64 natives for macOS...");
+        let lwjgl_version = "3.3.3";
+
+        let lwjgl3_natives = [
+            "lwjgl",
+            "lwjgl-glfw",
+            "lwjgl-openal",
+            "lwjgl-opengl",
+            "lwjgl-stb",
+            "lwjgl-tinyfd",
+            "lwjgl-jemalloc",
+        ];
+
+        for artifact in lwjgl3_natives {
+            let url = format!(
+                "https://repo1.maven.org/maven2/org/lwjgl/{artifact}/{version}/{artifact}-{version}-natives-macos.jar",
+                artifact = artifact,
+                version = lwjgl_version
+            );
+
+            let jar_path = self.natives_dir.join(format!("{}-{}-x86.jar", artifact, lwjgl_version));
+
+            if !jar_path.exists() {
+                println!("Downloading {}-natives-macos.jar...", artifact);
+                match client.get(&url).send().await {
+                    Ok(response) => {
+                        if response.status().is_success() {
+                            if let Ok(bytes) = response.bytes().await {
+                                let _ = std::fs::write(&jar_path, &bytes);
+                            }
+                        }
+                    }
+                    Err(e) => println!("Failed to download {}: {}", artifact, e),
+                }
+            }
+
+            if jar_path.exists() {
+                if let Ok(file) = std::fs::File::open(&jar_path) {
+                    if let Ok(mut archive) = zip::ZipArchive::new(file) {
+                        for i in 0..archive.len() {
+                            if let Ok(mut entry) = archive.by_index(i) {
+                                let entry_name = entry.name().to_string();
+                                if entry_name.ends_with(".dylib") || entry_name.ends_with(".jnilib") {
+                                    let file_name = std::path::Path::new(&entry_name)
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .to_string();
+                                    let out_path = version_natives_dir.join(&file_name);
+                                    if let Ok(mut out_file) = std::fs::File::create(&out_path) {
+                                        let _ = std::io::copy(&mut entry, &mut out_file);
+                                        println!("  Extracted: {}", file_name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = std::fs::write(&marker_file, "lwjgl-3.3.3-x86");
         Ok(())
     }
 

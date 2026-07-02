@@ -257,6 +257,7 @@ async fn launch_game(
     dragon_mod_source: Option<String>,
     cursor_image_base64: Option<String>,
     pointer_image_base64: Option<String>,
+    loader_type: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -537,6 +538,11 @@ async fn launch_game(
             Err(_) => None,
         };
 
+        let client_agent_jar_path = match app.path().resource_dir() {
+            Ok(dir) => Some(dir.join("resources").join("trapgaint-client-agent.jar").to_string_lossy().to_string()),
+            Err(_) => None,
+        };
+
         let options = LaunchOptions {
             version_id,
             username,
@@ -554,6 +560,8 @@ async fn launch_game(
             pointer_image_base64,
             cursor_agent_jar_path,
             panorama_agent_jar_path,
+            client_agent_jar_path,
+            loader_type: loader_type.clone(),
         };
         
         // Verify DragonSkins mod for Dragon Loader versions only
@@ -594,7 +602,10 @@ async fn launch_game(
         );
         
         // Create splash screen window
-        let (loader_key, game_version_for_splash, modpack_name) = if version_id_for_monitor.starts_with("lapetus-") {
+        let effective_loader_type = loader_type.as_deref().unwrap_or("");
+        let (loader_key, game_version_for_splash, modpack_name) = if effective_loader_type == "client" {
+            ("client", version_id_for_monitor.rsplit('-').next().unwrap_or(&version_id_for_monitor).to_string(), None)
+        } else if version_id_for_monitor.starts_with("lapetus-") {
             ("dragon", version_id_for_monitor.rsplit('-').next().unwrap_or(&version_id_for_monitor).to_string(), None)
         } else if version_id_for_monitor.starts_with("fabric-loader-") {
             ("fabric", version_id_for_monitor.rsplit('-').next().unwrap_or(&version_id_for_monitor).to_string(), None)

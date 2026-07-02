@@ -25,3 +25,8 @@ dragon-client-mod/
 *.msi
 *.zip
 src-tauri/target
+
+# Agent build artifacts and sub-repo
+agent_build/classes/
+agent_build/com/
+Lunar-Client-Main-Menu/

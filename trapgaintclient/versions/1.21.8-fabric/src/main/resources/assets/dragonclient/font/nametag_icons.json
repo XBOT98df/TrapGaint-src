@@ -1,0 +1,13 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "dragonclient:textures/gui/cs_star_font.png",
+      "ascent": 7,
+      "height": 8,
+      "chars": [
+        "\uE000"
+      ]
+    }
+  ]
+}

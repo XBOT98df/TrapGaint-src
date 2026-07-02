@@ -97,7 +97,7 @@ interface DynamicIslandProps {
   states: DynamicIslandState[];
   onDismiss: (id: string) => void;
   lastLaunched?: {
-    loader: 'vanilla' | 'forge' | 'fabric' | 'quilt' | 'dragon';
+    loader: 'vanilla' | 'forge' | 'fabric' | 'quilt' | 'client' | 'dragon';
     logo: string;
   };
   username?: string;

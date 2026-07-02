@@ -1,0 +1,7 @@
+plugins {
+    id 'dragon-multiversion' apply false
+}
+
+subprojects {
+    apply plugin: 'dragon-multiversion'
+}

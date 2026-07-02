@@ -60,6 +60,7 @@
       "resources/dragon-skins-agent.jar",
       "resources/dragon-cursor-agent.jar",
       "resources/dragon-panorama-agent.jar",
+      "resources/trapgaint-client-agent.jar",
       "resources/capes"
     ],
     "icon": [

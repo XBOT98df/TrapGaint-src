@@ -102,6 +102,8 @@ import vanillaLogo from "@assets/generated_images/vanilla.png";
 import forgeLogo from "@assets/generated_images/forge.png";
 import fabricLogo from "@assets/generated_images/fabric.png";
 import quiltLogo from "@assets/generated_images/quilt.png";
+import clientLogo from "@assets/generated_images/new-dragon.png";
+import clientBanner from "@assets/generated_images/cli8.png";
 import dragonLogo from "@assets/generated_images/new-dragon.png";
 import dragonTitle from "@assets/generated_images/new-dragon.png";
 import clientsideImg from "@assets/generated_images/clientside.jpg";
@@ -181,6 +183,7 @@ const LOADER_WALLPAPERS: Record<string, string> = {
   forge: forgeBanner,
   fabric: wallTrials,
   quilt: quiltBanner,
+  client: clientBanner,
   dragon: "/home-banner.jpg",
   misc: wallCatsPandas,
   bedrock: wallFallCampaign,
@@ -315,7 +318,7 @@ const VERSION_CATEGORIES: VersionCategory[] = [
 ];
 
 type TabType = "home" | "versions" | "mods" | "servers" | "friends" | "news" | "store" | "hosting" | "partner";
-type LoaderType = "vanilla" | "forge" | "fabric" | "quilt" | "dragon" | "misc" | "modpacks" | "lapetus" | "bedrock";
+type LoaderType = "vanilla" | "forge" | "fabric" | "quilt" | "client" | "dragon" | "misc" | "modpacks" | "lapetus" | "bedrock";
 type DragonModSource = "github" | "local";
 
 const COUSTOM_CATEGORY_ID = "coustom";
@@ -577,6 +580,10 @@ const canonicalVersionForLoader = (loader: LoaderType, versionId: string): strin
     if (match) return `quilt|${match[2]}|${match[1]}`;
   }
 
+  if (loader === "client") {
+    return `client|${normalized}`;
+  }
+
   if (loader === "dragon") {
     if (normalized.startsWith("dragon-client-")) {
       return `dragon|${extractMcVersion(normalized.slice("dragon-client-".length))}`;
@@ -778,6 +785,7 @@ const LOADERS = {
   forge: { name: "Forge", logo: forgeLogo, color: "orange" },
   fabric: { name: "Fabric", logo: fabricLogo, color: "amber" },
   quilt: { name: "Quilt", logo: quiltLogo, color: "purple" },
+  client: { name: "Client", logo: clientLogo, color: "pink", basedOn: "vanilla" },
   dragon: { name: "TrapGaint", logo: starIcon, color: "pink", basedOn: "fabric" },
   misc: { name: "Misc", logo: miscLogo, color: "cyan" },
   modpacks: { name: "Modpacks", logo: vanillaLogo, color: "cyan" },
@@ -831,6 +839,21 @@ const getModManagerTheme = (loader?: string | null) => {
         input: "rgba(28, 11, 40, 0.56)",
         cardBorder: "rgba(192, 132, 252, 0.16)",
         cardShadow: "rgba(168, 85, 247, 0.14)",
+      };
+    case "client":
+      return {
+        backgroundFilter: "hue-rotate(80deg) saturate(1.3) brightness(0.95)",
+        accent: "#e879a8",
+        accentHover: "#db2777",
+        accentSoft: "rgba(219, 39, 119, 0.16)",
+        accentBorder: "rgba(219, 39, 119, 0.34)",
+        accentText: "#fbcfe8",
+        buttonText: "#1a0812",
+        surface: "rgba(40, 10, 26, 0.72)",
+        surfaceHover: "rgba(56, 12, 34, 0.88)",
+        input: "rgba(42, 11, 28, 0.56)",
+        cardBorder: "rgba(219, 39, 119, 0.16)",
+        cardShadow: "rgba(219, 39, 119, 0.14)",
       };
     case "dragon":
       return {
@@ -990,7 +1013,7 @@ export default function Launcher() {
   // Apply dynamic theme based on active loader
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.remove('theme-vanilla', 'theme-forge', 'theme-fabric', 'theme-quilt', 'theme-dragon');
+    root.classList.remove('theme-vanilla', 'theme-forge', 'theme-fabric', 'theme-quilt', 'theme-client', 'theme-dragon');
     root.classList.add(`theme-${activeLoader}`);
   }, [activeLoader]);
   
@@ -1152,6 +1175,7 @@ export default function Launcher() {
   const [fabricVersions, setFabricVersions] = useState<string[]>([]);
   const [dragonVersions, setDragonVersions] = useState<string[]>([]);
   const [quiltVersions, setQuiltVersions] = useState<string[]>([]);
+  const [clientVersions, setClientVersions] = useState<string[]>([]);
   const [lapetusVersions, setLapetusVersions] = useState<string[]>([]);
   const [bedrockVersions, setBedrockVersions] = useState<string[]>([]);
   const [installedGameVersions, setInstalledGameVersions] = useState<string[]>([]); // Modrinth-style: game versions only
@@ -1603,6 +1627,7 @@ export default function Launcher() {
   const [fabricCategories, setFabricCategories] = useState<VersionCategory[]>([]);
   const [dragonCategories, setDragonCategories] = useState<VersionCategory[]>([]);
   const [quiltCategories, setQuiltCategories] = useState<VersionCategory[]>([]);
+  const [clientCategories, setClientCategories] = useState<VersionCategory[]>([]);
   const [gameLogs, setGameLogs] = useState<string[]>([]);
   const [logUnlisten, setLogUnlisten] = useState<(() => void) | null>(null);
 
@@ -1877,13 +1902,14 @@ export default function Launcher() {
       case "fabric": versions = fabricVersions; break;
       case "dragon": versions = dragonVersions; break;
       case "quilt": versions = quiltVersions; break;
+      case "client": versions = clientVersions; break;
       case "misc": versions = miscInstalledVersions; break;
       case "bedrock": versions = bedrockVersions; break;
       default: versions = installedVersions;
     }
     console.log('[CurrentInstalledVersions] activeLoader:', activeLoader, 'versions:', versions);
     return versions;
-  }, [activeLoader, installedVersions, installedForgeVersions, fabricVersions, dragonVersions, quiltVersions, miscInstalledVersions, bedrockVersions]);
+  }, [activeLoader, installedVersions, installedForgeVersions, fabricVersions, dragonVersions, quiltVersions, clientVersions, miscInstalledVersions, bedrockVersions]);
 
   // Get categories for current loader - memoized
   const currentCategories = useMemo(() => {
@@ -1894,12 +1920,13 @@ export default function Launcher() {
       case "fabric": cats = fabricCategories.length > 0 ? fabricCategories : categories; break;
       case "dragon": cats = dragonCategories.length > 0 ? dragonCategories : categories; break;
       case "quilt": cats = quiltCategories.length > 0 ? quiltCategories : categories; break;
+      case "client": cats = clientCategories.length > 0 ? clientCategories : categories; break;
       case "misc": cats = groupMiscSelectionsByVersion(customMiscSelections); break;
       default: cats = categories;
     }
     console.log('[CurrentCategories] activeLoader:', activeLoader, 'categories:', cats.map(c => ({ id: c.id, versions: c.versions.length })));
     return cats;
-  }, [activeLoader, categories, forgeCategories, fabricCategories, dragonCategories, quiltCategories, customMiscSelections]);
+  }, [activeLoader, categories, forgeCategories, fabricCategories, dragonCategories, quiltCategories, clientCategories, customMiscSelections]);
 
   useEffect(() => {
     try {
@@ -1981,6 +2008,9 @@ export default function Launcher() {
     } else if (loader === "quilt") {
       installedForLoader = quiltVersions;
       categoriesForLoader = quiltCategories.length > 0 ? quiltCategories : categories;
+    } else if (loader === "client") {
+      installedForLoader = clientVersions;
+      categoriesForLoader = clientCategories.length > 0 ? clientCategories : categories;
     } else if (loader === "lapetus") {
       installedForLoader = lapetusVersions;
       categoriesForLoader = categories;
@@ -2018,12 +2048,14 @@ export default function Launcher() {
     fabricCategories,
     dragonCategories,
     quiltCategories,
+    clientCategories,
     installedVersions,
     installedForgeVersions,
     fabricVersions,
     dragonVersions,
     miscInstalledVersions,
     quiltVersions,
+    clientVersions,
     lapetusVersions,
     bedrockVersions,
     customMiscSelections,
@@ -2354,6 +2386,8 @@ export default function Launcher() {
       // Saved Misc entries are local state driven; no remote version lane to load here.
     } else if (activeLoader === "quilt") {
       loadQuiltVersionsData();
+    } else if (activeLoader === "client") {
+      loadClientVersionsData();
     } else if (activeLoader === "lapetus") {
       loadModpacksData(0); // Load modpacks instead of lapetus
     } else if (activeLoader === "modpacks") {
@@ -3562,6 +3596,9 @@ export default function Launcher() {
   // Store quilt version info for installation
   const [quiltVersionsData, setQuiltVersionsData] = useState<any[]>([]);
 
+  // Store client version info for installation (uses fabric backend)
+  const [clientVersionsData, setClientVersionsData] = useState<any[]>([]);
+
   // Update loadForgeVersions to store the full data
   const loadForgeVersionsData = async () => {
     try {
@@ -3749,6 +3786,33 @@ export default function Launcher() {
       setQuiltVersions(installedQuilt);
     } catch (error) {
       console.error("Failed to load Quilt versions:", error);
+    }
+  };
+
+  // Load Client versions data (all vanilla MC releases)
+  const loadClientVersionsData = async () => {
+    try {
+      const allVersions = await launcher.getVersions();
+      const releases = allVersions.filter((v: any) => v.type === "release");
+      setClientVersionsData(releases);
+
+      const clientExcludedPrefixes = ["1.10", "1.11", "1.12", "1.13", "1.15"];
+      const clientCats = VERSION_CATEGORIES
+        .filter(cat => !clientExcludedPrefixes.some(ex => cat.id === ex))
+        .map(cat => ({
+          ...cat,
+          versions: releases
+            .filter((v: any) => String(v.id).startsWith(cat.id))
+            .map((v: any) => v.id),
+        }))
+        .filter(cat => cat.versions.length > 0);
+
+      setClientCategories(clientCats);
+
+      const installed = await launcher.getInstalledVersions();
+      setClientVersions(installed);
+    } catch (error) {
+      console.error("Failed to load Client versions:", error);
     }
   };
 
@@ -4390,6 +4454,44 @@ export default function Launcher() {
           justInstalledVersionRef.current = null;
         }, 3000);
 
+      } else if (activeLoader === "client") {
+        // Client uses vanilla MC directly (agent injected at launch via -javaagent)
+        const versionId = versionToInstall;
+
+        setGameLogs([`[INFO] Installing Minecraft ${versionId} for Client...`]);
+
+        if (!installedVersions.includes(versionId)) {
+          await runInstallStep(`Minecraft ${versionId}`, () =>
+            launcher.installVersion(versionId, (progress, status) => {
+              setInstallProgress(prev => Math.max(prev, progress * 100));
+              setInstallStatus(status);
+              setGameLogs(prev => {
+                if (prev.length > 0 && prev[prev.length - 1].includes('Downloading')) {
+                  return [...prev.slice(0, -1), `[INFO] ${status}`];
+                }
+                return [...prev.slice(-50), `[INFO] ${status}`];
+              });
+            })
+          );
+        }
+
+        const installed = await launcher.getInstalledVersions();
+        setInstalledVersions(installed);
+        const clientSupportedPrefixes = ["26.1", "1.21", "1.20", "1.19", "1.18", "1.17", "1.16", "1.14", "1.9", "1.8"];
+        const clientInstalled = installed.filter((id: string) =>
+          clientSupportedPrefixes.some(prefix => id.startsWith(prefix))
+        );
+        setClientVersions(clientInstalled);
+        setGameLogs(prev => [...prev, `[INFO] Client installation complete!`]);
+
+        justInstalledVersionRef.current = versionId;
+        setSelectedVersion(versionId);
+
+        queueAutoLaunch(versionId);
+        setTimeout(() => {
+          justInstalledVersionRef.current = null;
+        }, 3000);
+
       } else if (activeLoader === "bedrock") {
         setGameLogs([`[INFO] Installing Minecraft Bedrock Edition...`]);
         await runInstallStep("Bedrock Edition", () =>
@@ -4493,7 +4595,7 @@ export default function Launcher() {
     };
 
     // For modded versions, check if they're actually installed before launching
-    if (!skipInstallCheck && (loaderToLaunch === "forge" || loaderToLaunch === "fabric" || loaderToLaunch === "quilt" || loaderToLaunch === "dragon" || loaderToLaunch === "misc")) {
+    if (!skipInstallCheck && (loaderToLaunch === "forge" || loaderToLaunch === "fabric" || loaderToLaunch === "quilt" || loaderToLaunch === "client" || loaderToLaunch === "dragon" || loaderToLaunch === "misc")) {
       let installedForLoader = currentInstalledVersions;
       try {
         if (loaderToLaunch === "forge") {
@@ -4508,6 +4610,10 @@ export default function Launcher() {
           const installedQuilt = await launcher.getInstalledQuiltVersions();
           installedForLoader = installedQuilt;
           setQuiltVersions(installedQuilt);
+        } else if (loaderToLaunch === "client") {
+          const installedClient = await launcher.getInstalledVersions();
+          installedForLoader = installedClient;
+          setClientVersions(installedClient);
         } else if (loaderToLaunch === "dragon") {
           const installedDragon = await launcher.getInstalledDragonVersions();
           installedForLoader = installedDragon;
@@ -4706,6 +4812,7 @@ export default function Launcher() {
                        loaderToLaunch === 'forge' ? forgeLogo :
                        loaderToLaunch === 'fabric' ? fabricLogo :
                        loaderToLaunch === 'quilt' ? quiltLogo :
+                       loaderToLaunch === 'client' ? clientLogo :
                        loaderToLaunch === 'dragon' ? starIcon :
                        loaderToLaunch === 'lapetus' ? starIcon : vanillaLogo;
     
@@ -4858,7 +4965,7 @@ export default function Launcher() {
         if (filterLog(line) && line.trim()) {
           setGameLogs(prev => [...prev.slice(-200), formatLog(line)]);
         }
-      }, effectiveDragonModSource, cursorImageBase64, pointerImageBase64);
+      }, effectiveDragonModSource, cursorImageBase64, pointerImageBase64, activeLoader);
 
       // Clear progress interval when launch completes
       clearInterval(progressInterval);
@@ -5028,7 +5135,28 @@ export default function Launcher() {
               // First check if there's a recent crash report (created in last 30 seconds)
               const latestCrash = await launcher.getLatestCrash();
               const now = Date.now() / 1000;
-              const crashIsRecent = latestCrash?.modified && (now - latestCrash.modified) < 30;
+              const recentByTime = latestCrash?.modified && (now - latestCrash.modified) < 30;
+
+              // Make sure the crash report actually belongs to the version we just
+              // launched. get_latest_crash returns the newest crash file across ALL
+              // versions, so a stale crash from another version (e.g. a 1.19.4 GLFW
+              // crash) would otherwise be falsely attributed to this launch and pop a
+              // bogus repair dialog. Match the crash's declared MC version against the
+              // version tokens in versionToLaunch (handles modded ids like
+              // "fabric-loader-0.19.3-1.21.11").
+              const crashContent = (latestCrash?.content as string) || "";
+              const crashVersionMatch = crashContent.match(/Minecraft Version(?: ID)?:\s*([0-9][0-9._-]*)/i);
+              const crashVersion = crashVersionMatch ? crashVersionMatch[1].trim() : "";
+              const launchTokens = versionToLaunch.match(/\d+\.\d+(?:\.\d+)?/g) || [];
+              // If we can't parse a version from the crash, fall back to time-only.
+              const crashMatchesVersion = crashVersion === ""
+                ? true
+                : launchTokens.some(t => crashVersion === t || crashVersion.startsWith(t + ".") || t.startsWith(crashVersion + "."));
+              const crashIsRecent = recentByTime && crashMatchesVersion;
+
+              if (recentByTime && !crashMatchesVersion) {
+                setGameLogs(prev => [...prev, `${getTimestamp()} Game exited (ignoring unrelated crash report for ${crashVersion}).`]);
+              }
 
               if (crashIsRecent) {
                 // There's a recent crash report - this is a real crash
@@ -5381,7 +5509,7 @@ export default function Launcher() {
   const mapLoaderToModrinth = (loader?: string | null) => {
     const normalized = (loader || '').toLowerCase();
     if (!normalized) return undefined;
-    if (normalized === 'dragon' || normalized === 'lapetus') return 'fabric';
+    if (normalized === 'dragon' || normalized === 'lapetus' || normalized === 'client') return 'fabric';
     return normalized;
   };
 
@@ -7040,17 +7168,10 @@ export default function Launcher() {
   // Premium Home Tab - Zimoxy Style
   const renderHome = () => {
     return (
-      <div className="flex-1 flex flex-col">
+      <div className="absolute inset-0 flex flex-col">
         {/* Full screen hero */}
         <div className="relative flex-1 overflow-hidden bg-[#09090b]">
-          {/* Premium smooth fade overlay at top */}
-          <div 
-            className="absolute top-0 left-0 right-0 h-16 z-50 pointer-events-none"
-            style={{
-              background: 'linear-gradient(to bottom, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.5) 40%, rgba(0,0,0,0.1) 75%, transparent 100%)'
-            }}
-          />
-          
+
           {/* Background - Image for all loaders */}
           <div className="absolute inset-x-0 top-0 h-[55%]">
             <>
@@ -7124,15 +7245,13 @@ export default function Launcher() {
             <div
               className="absolute inset-0"
               style={{
-                background: activeLoader === 'quilt'
+                background: (activeLoader === 'quilt' || activeLoader === 'client')
                   ? 'linear-gradient(to bottom, transparent 0%, transparent 20%, rgba(9,9,11,0.5) 50%, rgba(9,9,11,0.9) 80%, #09090b 100%)'
                   : 'linear-gradient(to bottom, transparent 0%, transparent 40%, rgba(9,9,11,0.4) 65%, rgba(9,9,11,0.8) 85%, #09090b 100%)',
                 zIndex: 4
               }}
             />
-            {/* Subtle top vignette */}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/10 via-transparent to-transparent" style={{ zIndex: 3 }} />
-            
+
             {/* Corner blur overlays - Left and Right */}
             <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 4 }}>
               {/* Left corner blur */}
@@ -7412,7 +7531,7 @@ export default function Launcher() {
                             || normalizedVersionId.includes('quilt')
                             || normalizedVersionId.includes('dragon')
                             || normalizedVersionId.includes('lapetus')
-                            || ['forge', 'fabric', 'quilt', 'dragon', 'lapetus'].includes(normalizedLoader);
+                            || ['forge', 'fabric', 'quilt', 'client', 'dragon', 'lapetus'].includes(normalizedLoader);
 
                           if (usesInstanceModsFolder) {
                             // Modded versions use instances directory
@@ -7855,6 +7974,7 @@ export default function Launcher() {
                     activeLoader === 'forge' ? 'hue-rotate(130deg) saturate(0.9)' : // orange
                     activeLoader === 'fabric' ? 'hue-rotate(145deg) saturate(1.0)' : // golden
                     activeLoader === 'quilt' ? 'hue-rotate(30deg) saturate(1.0)' : // purple
+                    activeLoader === 'client' ? 'none' : // no hue
                     activeLoader === 'dragon' ? 'hue-rotate(108deg) saturate(0.94)' : // green
                     activeLoader === 'lapetus' ? 'hue-rotate(180deg) saturate(0.8)' : // cyan
                     activeLoader === 'misc' ? 'hue-rotate(130deg) saturate(0.8)' :
@@ -8200,6 +8320,10 @@ export default function Launcher() {
                         const mcVersion = version.split('-')[0];
                         displayName = mcVersion;
                         loaderLabel = "FORGE";
+                      } else if (activeLoader === 'client' && version.includes('fabric-loader')) {
+                        const mcVersion = version.split('-').pop() || version;
+                        displayName = mcVersion;
+                        loaderLabel = "CLIENT";
                       } else if (version.includes('fabric-loader')) {
                         const mcVersion = version.split('-').pop() || version;
                         displayName = mcVersion;
@@ -8775,6 +8899,17 @@ export default function Launcher() {
                       }
                       // For quilt loader
                       if (activeLoader === "quilt") {
+                        const parts = installedVersion.split('-');
+                        const mcVersion = parts[parts.length - 1];
+                        const versionParts = mcVersion.split('.');
+                        if (versionParts.length >= 2) {
+                          const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
+                          return majorMinor === category.id;
+                        }
+                        return false;
+                      }
+                      // For client loader (same format as fabric)
+                      if (activeLoader === "client") {
                         const parts = installedVersion.split('-');
                         const mcVersion = parts[parts.length - 1];
                         const versionParts = mcVersion.split('.');
@@ -9620,6 +9755,7 @@ export default function Launcher() {
       'forge': forgeLogo,
       'fabric': fabricLogo,
       'quilt': quiltLogo,
+      'client': clientLogo,
       'vanilla': vanillaLogo,
       'lapetus': dragonLogo
     };
@@ -10454,6 +10590,7 @@ export default function Launcher() {
       case "forge": return "ring-orange-500";
       case "fabric": return "ring-amber-500";
       case "quilt": return "ring-purple-500";
+      case "client": return "ring-pink-500";
       case "misc": return "ring-cyan-500";
       default: return "ring-emerald-500";
     }
@@ -10508,6 +10645,7 @@ export default function Launcher() {
           activeLoader === 'forge' ? 'rgba(249,115,22,1)' :
           activeLoader === 'fabric' ? 'rgba(245,158,11,1)' :
           activeLoader === 'quilt' ? 'rgba(168,85,247,1)' :
+          activeLoader === 'client' ? 'rgba(255,255,255,1)' :
           activeLoader === 'dragon' ? 'rgba(59,130,246,1)' :
           activeLoader === 'misc' ? 'rgba(236,72,153,1)' :
           'rgba(59,130,246,1)'
@@ -10535,7 +10673,7 @@ export default function Launcher() {
         </div>
       )}
       
-      <div className="flex flex-col h-screen bg-black overflow-hidden relative">
+      <div className="flex flex-col h-screen bg-[#09090b] overflow-hidden relative">
         {/* Personal info chip — absolutely anchored to the very top of the screen */}
         <div
           className={`absolute left-1/2 -translate-x-1/2 z-[130] transition-opacity duration-300 ${isInstalling ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
@@ -10555,7 +10693,7 @@ export default function Launcher() {
 
         {/* Draggable Title Bar */}
         <div
-          className={`h-8 bg-black border-b border-zinc-950 flex-shrink-0 flex items-center justify-between px-4 relative z-[120] transition-opacity duration-300 ${isInstalling ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+          className={`h-8 bg-transparent flex-shrink-0 flex items-center justify-between px-4 relative z-[120] transition-opacity duration-300 ${isInstalling ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
           data-tauri-drag-region
           style={{ paddingLeft: '80px' }}
         >
@@ -10564,11 +10702,11 @@ export default function Launcher() {
         </div>
 
         {/* Top Bar with Zimoxy-style Loader Tabs */}
-        <div className={`bg-black border-b border-zinc-950 px-3 relative z-[110] transition-opacity duration-300 ${isInstalling ? 'opacity-0 pointer-events-none' : 'opacity-100'}`} style={{ paddingLeft: '80px' }}>
+        <div className={`bg-transparent px-3 relative z-[110] transition-opacity duration-300 ${isInstalling ? 'opacity-0 pointer-events-none' : 'opacity-100'}`} style={{ paddingLeft: '80px' }}>
 
           <div className="flex items-center gap-0 relative">
             {/* Loader Tabs */}
-            {(["vanilla", "forge", "fabric", "quilt"] as LoaderType[]).map((loader, index) => {
+            {(["vanilla", "forge", "fabric", "quilt", "client"] as LoaderType[]).map((loader, index) => {
               const loaderConfig = LOADERS[loader];
               const isActive = activeLoader === loader;
               return (
@@ -10595,11 +10733,26 @@ export default function Launcher() {
                         <img
                           src={loaderConfig.logo}
                           alt={loaderConfig.name}
-                          className={`w-8 h-8 object-contain transition-all duration-300 ${isActive ? '' : 'grayscale opacity-50'} ${loader === 'misc' ? 'scale-[1.8]' : ''}`}
-                          style={loader === 'misc' && isActive ? { filter: 'hue-rotate(130deg) saturate(1.5) brightness(1.3)' } : loader === 'misc' ? { filter: 'hue-rotate(130deg) saturate(1.5) brightness(1.3) grayscale(1) opacity(0.5)' } : undefined}
+                          className={`w-8 h-8 object-contain transition-all duration-300 opacity-100 ${loader === 'misc' ? 'scale-[1.8]' : ''}`}
+                          style={
+                            loader === 'misc'
+                              ? {
+                                  filter: isActive
+                                    ? 'hue-rotate(130deg) saturate(1.5) brightness(1.3)'
+                                    : 'hue-rotate(130deg) saturate(1.5) brightness(1.3) grayscale(100%)',
+                                  opacity: 1
+                                }
+                              : {
+                                  filter: isActive ? 'none' : 'grayscale(100%)',
+                                  opacity: 1
+                                }
+                          }
                         />
                       ) : (
-                        <div className={`transition-all duration-300 ${isActive ? '' : 'grayscale opacity-50'}`}>
+                        <div 
+                          className={`transition-all duration-300 opacity-100`}
+                          style={{ filter: isActive ? 'none' : 'grayscale(100%)', opacity: 1 }}
+                        >
                           <Logo size="sm" showText={false} />
                         </div>
                       )}
@@ -10709,10 +10862,10 @@ export default function Launcher() {
         </div>
 
         {/* Main Content - Connected to active tab */}
-        <main className="flex-1 flex flex-col overflow-hidden bg-black">
+        <main className="flex-1 flex flex-col overflow-hidden bg-transparent">
           {isLowEnd ? (
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-              {activeTab === "home" && renderHome()}
+              <div className={`absolute inset-0 ${activeTab === "home" ? '' : 'hidden'}`}>{renderHome()}</div>
               {activeTab === "versions" && renderVersions()}
               {activeTab === "hosting" && <ServerHosting />}
               {activeTab === "partner" && renderPartner()}
@@ -10985,6 +11138,8 @@ export default function Launcher() {
               {activeTab === "store" && renderStore()}
             </div>
           ) : (
+            <>
+            <div className={`absolute inset-0 ${activeTab === "home" ? '' : 'hidden'}`}>{renderHome()}</div>
             <AnimatePresence mode="wait">
               <motion.div
                 key={activeTab}
@@ -10994,7 +11149,6 @@ export default function Launcher() {
                 transition={{ duration: 0.15 }}
                 className="flex-1 flex flex-col min-h-0 overflow-hidden"
               >
-                {activeTab === "home" && renderHome()}
                 {activeTab === "versions" && renderVersions()}
                 {activeTab === "hosting" && <ServerHosting />}
                 {activeTab === "partner" && renderPartner()}
@@ -11164,6 +11318,7 @@ export default function Launcher() {
                 {activeTab === "store" && renderStore()}
               </motion.div>
             </AnimatePresence>
+            </>
           )}
         </main>
       </div>

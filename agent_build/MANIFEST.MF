@@ -1,5 +1,5 @@
 Manifest-Version: 1.0
-Premain-Class: org.lwjgl.dragon.cursor.DragonCursorAgent
+Premain-Class: org.lwjgl.dragon.cursor.CursorAgentLoader
+Agent-Class: org.lwjgl.dragon.cursor.CursorAgentLoader
 Can-Redefine-Classes: true
 Can-Retransform-Classes: true
-
