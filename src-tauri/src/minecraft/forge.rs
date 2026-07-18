@@ -375,6 +375,25 @@ impl super::MinecraftLauncher {
         println!("Forge installer stderr: {}", stderr);
         println!("Forge installer exit code: {:?}", output.status.code());
 
+        // Non-zero exit code means the Forge installer itself reported failure.
+        // The old code ignored exit codes, relying solely on version-JSON existence —
+        // but modern Forge writes the JSON early, so a non-zero exit still looks
+        // "installed" while the library tree is incomplete. Fail fast here.
+        if !output.status.success() {
+            // Collect all errors from stderr for a readable message.
+            let err_lines: Vec<&str> = stderr
+                .lines()
+                .filter(|l| l.to_lowercase().contains("error") || l.to_lowercase().contains("exception"))
+                .take(5)
+                .collect();
+            let detail = if err_lines.is_empty() {
+                format!("exit code {:?}", output.status.code())
+            } else {
+                err_lines.join("; ")
+            };
+            return Err(format!("Forge installer exited with failure: {}", detail));
+        }
+
         // Check if installation succeeded by looking for the version folder
         // Forge creates versions with different naming patterns depending on version
         let possible_names = vec![
@@ -602,15 +621,25 @@ impl super::MinecraftLauncher {
                 let lib_path = forge_lib_dir.join(&jar_filename);
 
                 let mut contents = Vec::new();
-                file.read_to_end(&mut contents).ok();
-                fs::write(&lib_path, &contents).ok();
+                file.read_to_end(&mut contents)
+                    .map_err(|e| format!("Failed to read {} from installer: {}", jar_filename, e))?;
+                // Write atomically: temp path then rename so a partial file never
+                // survives as a valid-looking jar.
+                let tmp = lib_path.with_extension("tmp_extract");
+                fs::write(&tmp, &contents)
+                    .and_then(|_| fs::rename(&tmp, &lib_path))
+                    .map_err(|e| format!("Failed to write Forge jar {}: {}", jar_filename, e))?;
                 println!("Extracted to Maven path: {:?}", lib_path);
 
-                // Also create the non-universal version (some version JSONs reference it without -universal)
                 if jar_filename.contains("-universal") {
                     let non_universal_name = jar_filename.replace("-universal", "");
                     let non_universal_path = forge_lib_dir.join(&non_universal_name);
-                    fs::write(&non_universal_path, &contents).ok();
+                    let tmp2 = non_universal_path.with_extension("tmp_extract");
+                    fs::write(&tmp2, &contents)
+                        .and_then(|_| fs::rename(&tmp2, &non_universal_path))
+                        .map_err(|e| {
+                            format!("Failed to write {} (non-universal copy): {}", non_universal_name, e)
+                        })?;
                     println!("Also created: {:?}", non_universal_path);
                 }
             }
@@ -618,6 +647,7 @@ impl super::MinecraftLauncher {
 
         // Download all required libraries from Maven
         println!("Downloading Forge libraries...");
+        let mut failed_libraries: Vec<String> = Vec::new();
         if let Some(libraries) = version_info.get("libraries").and_then(|l| l.as_array()) {
             let client = reqwest::Client::builder()
                 .user_agent("MinecraftLauncher/1.0")
@@ -656,9 +686,15 @@ impl super::MinecraftLauncher {
                             .join(version)
                             .join(&jar_name);
 
-                        // Skip if already exists
-                        if lib_path.exists() {
+                        // Re-download if missing or structurally invalid — a truncated
+                        // jar left by a prior interrupted install must not be reused.
+                        if lib_path.exists()
+                            && super::downloader::existing_file_ok(&lib_path, None)
+                        {
                             continue;
+                        }
+                        if lib_path.exists() {
+                            let _ = fs::remove_file(&lib_path);
                         }
 
                         // Create parent directory
@@ -679,44 +715,48 @@ impl super::MinecraftLauncher {
 
                         println!("Downloading library: {} -> {}", name, download_url);
 
-                        // Try to download
-                        match client.get(&download_url).send().await {
-                            Ok(response) => {
-                                if response.status().is_success() {
-                                    if let Ok(bytes) = response.bytes().await {
-                                        if fs::write(&lib_path, &bytes).is_ok() {
-                                            println!("  Downloaded: {}", jar_name);
-                                        }
-                                    }
-                                } else {
-                                    // Try Forge Maven as fallback
-                                    let forge_url = format!(
-                                        "https://maven.minecraftforge.net/{}/{}/{}/{}",
-                                        group, artifact, version, jar_name
-                                    );
-                                    if let Ok(resp) = client.get(&forge_url).send().await {
-                                        if resp.status().is_success() {
-                                            if let Ok(bytes) = resp.bytes().await {
-                                                if fs::write(&lib_path, &bytes).is_ok() {
-                                                    println!(
-                                                        "  Downloaded from Forge Maven: {}",
-                                                        jar_name
-                                                    );
-                                                }
-                                            }
-                                        } else {
-                                            println!("  Warning: Could not download {}", jar_name);
-                                        }
-                                    }
-                                }
-                            }
+                        // Route through the shared downloader: temp+rename atomic
+                        // write, retries, and fallback mirrors — the old inline
+                        // fs::write left truncated jars on interrupt and reduced
+                        // every failure to a println.
+                        let task = super::downloader::DownloadTask {
+                            url: download_url,
+                            path: lib_path,
+                            fallback_urls: vec![
+                                format!(
+                                    "https://maven.minecraftforge.net/{}/{}/{}/{}",
+                                    group, artifact, version, jar_name
+                                ),
+                                format!(
+                                    "https://libraries.minecraft.net/{}/{}/{}/{}",
+                                    group, artifact, version, jar_name
+                                ),
+                            ],
+                            expected_sha1: None,
+                        };
+                        match super::downloader::download_with_retries(&client, &task, 3).await {
+                            Ok(()) => println!("  Downloaded: {}", jar_name),
                             Err(e) => {
-                                println!("  Warning: Failed to download {}: {}", jar_name, e);
+                                println!("  ERROR: Could not download {}: {}", jar_name, e);
+                                failed_libraries.push(jar_name.clone());
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Propagate download failures — the old code always returned Ok, leaving an
+        // "installed-looking" version whose launch crashes with NoClassDefFoundError.
+        // Remove the version JSON (written above) so the version isn't detected as
+        // installed; the next attempt re-runs the full install.
+        if !failed_libraries.is_empty() {
+            let _ = fs::remove_file(&json_path);
+            return Err(format!(
+                "Forge installation incomplete: {} libraries failed to download ({}). Please check your internet connection and try again.",
+                failed_libraries.len(),
+                failed_libraries.join(", ")
+            ));
         }
 
         println!("Manual Forge installation completed");

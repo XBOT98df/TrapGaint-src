@@ -302,9 +302,16 @@ impl super::MinecraftLauncher {
                             .join(version)
                             .join(&jar_name);
 
-                        // Skip if already exists
-                        if lib_path.exists() {
+                        // Skip only when the existing jar passes structural validation
+                        // (Quilt libs carry no hashes) — reusing a truncated jar from
+                        // an interrupted first install crashes the loader on Windows.
+                        if lib_path.exists()
+                            && super::downloader::existing_file_ok(&lib_path, None)
+                        {
                             continue;
+                        }
+                        if lib_path.exists() {
+                            let _ = fs::remove_file(&lib_path);
                         }
 
                         // Create parent directory
@@ -361,6 +368,14 @@ impl super::MinecraftLauncher {
                 "Quilt libraries: {} downloaded, {} failed",
                 downloaded, failed
             );
+
+            // Any failure is fatal — missing loader jars crash at launch.
+            if failed > 0 {
+                return Err(format!(
+                    "Failed to download {} Quilt libraries. Please check your internet connection and try again.",
+                    failed
+                ));
+            }
         }
 
         progress_callback(0.95, "Finalizing installation...".to_string());

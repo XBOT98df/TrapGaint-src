@@ -129,9 +129,13 @@ pub async fn download_with_retries(
     task: &DownloadTask,
     max_retries: u32,
 ) -> Result<(), String> {
-    // Skip if file already exists
+    // Skip only if the existing file passes validation (hash when available,
+    // structural zip check otherwise) — a truncated file must be re-downloaded.
     if task.path.exists() {
-        return Ok(());
+        if existing_file_ok(&task.path, task.expected_sha1.as_deref()) {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&task.path);
     }
 
     // Try primary URL first with minimal delay between retries
@@ -198,8 +202,21 @@ where
     let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-    // Filter out already existing files
-    let tasks_to_download: Vec<_> = tasks.into_iter().filter(|t| !t.path.exists()).collect();
+    // Filter out files that are already present AND valid; corrupt leftovers are
+    // removed here so the download starts clean.
+    let tasks_to_download: Vec<_> = tasks
+        .into_iter()
+        .filter(|t| {
+            if !t.path.exists() {
+                return true;
+            }
+            if existing_file_ok(&t.path, t.expected_sha1.as_deref()) {
+                return false;
+            }
+            let _ = std::fs::remove_file(&t.path);
+            true
+        })
+        .collect();
     let actual_total = tasks_to_download.len();
 
     if actual_total == 0 {
@@ -312,6 +329,68 @@ pub fn file_hash_matches(path: &PathBuf, expected_sha1_hex: &str) -> bool {
         }
         Err(_) => false,
     }
+}
+
+/// Decide whether an already-present file can be trusted instead of re-downloading.
+/// With a SHA1 this is a full hash check. Without one (Fabric/Quilt/old-Forge Maven
+/// libraries carry no hashes), fall back to structural checks: non-empty, and for
+/// .jar/.zip files the ZIP magic ("PK") — a truncated download from an interrupted
+/// first run (very common on Windows: AV interference, process kill mid-install)
+/// fails these and gets re-fetched instead of being reused forever.
+pub fn existing_file_ok(path: &PathBuf, expected_sha1: Option<&str>) -> bool {
+    if let Some(sha1) = expected_sha1 {
+        return file_hash_matches(path, sha1);
+    }
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+    if meta.len() == 0 {
+        return false;
+    }
+    let is_zip_like = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("jar") || e.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false);
+    if is_zip_like {
+        use std::io::Read;
+        let mut magic = [0u8; 2];
+        match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic).map(|_| ())) {
+            Ok(()) => {
+                if &magic != b"PK" {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+        // A jar's central directory lives at the END of the file, so a truncated
+        // download still starts with "PK". Cheap tail check: the End Of Central
+        // Directory record signature (PK\x05\x06) must appear in the last 64KiB.
+        if !zip_has_eocd(path, meta.len()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Look for the ZIP End-Of-Central-Directory signature in the file tail.
+fn zip_has_eocd(path: &PathBuf, len: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const EOCD: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let tail_len = len.min(64 * 1024 + 22);
+    if f.seek(SeekFrom::End(-(tail_len as i64))).is_err() {
+        return false;
+    }
+    let mut buf = Vec::with_capacity(tail_len as usize);
+    if f.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    buf.windows(4).any(|w| w == EOCD)
 }
 
 /// Download assets in parallel (optimized for many small files)
@@ -429,7 +508,12 @@ where
                 let normalized_path = path.replace('/', std::path::MAIN_SEPARATOR_STR);
                 let lib_path = libraries_dir.join(&normalized_path);
                 let expected_sha1 = artifact.get("sha1").and_then(|v| v.as_str()).map(|s| s.to_string());
-                if !lib_path.exists() {
+                // Re-download when the on-disk jar fails hash/structure validation —
+                // a bare exists() check would reuse a truncated jar forever.
+                if !lib_path.exists() || !existing_file_ok(&lib_path, expected_sha1.as_deref()) {
+                    if lib_path.exists() {
+                        let _ = std::fs::remove_file(&lib_path);
+                    }
                     tasks.push(DownloadTask {
                         url: url.to_string(),
                         path: lib_path,
@@ -460,7 +544,10 @@ where
                     .join(version)
                     .join(&jar_name);
 
-                if !lib_path.exists() {
+                if !lib_path.exists() || !existing_file_ok(&lib_path, None) {
+                    if lib_path.exists() {
+                        let _ = std::fs::remove_file(&lib_path);
+                    }
                     let base_url = lib.get("url").and_then(|u| u.as_str()).unwrap_or("");
                     let primary_url = format!(
                         "{}{}/{}/{}/{}",

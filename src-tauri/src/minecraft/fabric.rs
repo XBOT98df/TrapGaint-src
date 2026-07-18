@@ -309,9 +309,16 @@ impl super::MinecraftLauncher {
                             .join(version)
                             .join(&jar_name);
 
-                        // Skip if already exists
-                        if lib_path.exists() {
+                        // Skip only when the existing jar is structurally valid
+                        // (Fabric libs carry no hashes) — reusing a truncated jar
+                        // from an interrupted first install crashes the loader.
+                        if lib_path.exists()
+                            && super::downloader::existing_file_ok(&lib_path, None)
+                        {
                             continue;
+                        }
+                        if lib_path.exists() {
+                            let _ = fs::remove_file(&lib_path);
                         }
 
                         // Create parent directory
@@ -376,22 +383,13 @@ impl super::MinecraftLauncher {
                         downloaded, failed
                     );
 
-                    // If no libraries were downloaded at all, that's a critical error
-                    if downloaded == 0 && failed > 0 {
-                        println!("[ERROR] All Fabric library downloads failed");
-                        return Err(format!("Failed to download Fabric libraries ({} failures). Please check your internet connection.", failed));
-                    }
-
-                    // If too many failures, warn but continue (some libraries might be optional)
-                    if failed > 0 && failed < downloaded / 2 {
-                        println!(
-                            "[WARN] Some Fabric libraries failed to download, but continuing..."
-                        );
-                    } else if failed >= downloaded / 2 && downloaded > 0 {
+                    // Any download failures are fatal: the Fabric loader cannot start
+                    // with missing library jars. The old "less than half" tolerance
+                    // silently marked installs as successful when AV/proxy blocked CDN.
+                    if failed > 0 {
                         return Err(format!(
-                            "Too many library download failures: {}/{}",
-                            failed,
-                            downloaded + failed
+                            "Failed to download {} Fabric libraries. Please check your internet connection and try again.",
+                            failed
                         ));
                     }
                 }

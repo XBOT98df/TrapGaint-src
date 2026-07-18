@@ -500,19 +500,37 @@ impl super::MinecraftLauncher {
             )
         })?;
 
-        if !response.status().is_success() {
-            // Mod might not be available for this version
-            println!(
-                "[Dragon Mod] Mod {} not available for Minecraft {}",
-                project_id, mc_version
-            );
-            return Ok(None);
+        let status = response.status();
+        if !status.is_success() {
+            // Only a 404 means "no such project". Everything else (429 rate limit,
+            // 5xx, proxy 403) is a transient/server error — reporting those as
+            // "not available for this version" made callers skip a required mod
+            // and mark the install successful.
+            if status == reqwest::StatusCode::NOT_FOUND {
+                println!(
+                    "[Dragon Mod] Mod {} not found on Modrinth",
+                    project_id
+                );
+                return Ok(None);
+            }
+            return Err(format!(
+                "Modrinth API error for {} (HTTP {}). Please try again shortly.",
+                project_id, status
+            ));
         }
 
         let versions: Vec<ModrinthVersion> = response
             .json()
             .await
             .map_err(|e| format!("Failed to parse Modrinth versions: {}", e))?;
+
+        if versions.is_empty() {
+            // Successful response with no builds → genuinely not available for this MC version.
+            println!(
+                "[Dragon Mod] Mod {} has no build for Minecraft {}",
+                project_id, mc_version
+            );
+        }
 
         // Get the first (latest) version
         Ok(versions.into_iter().next())
@@ -574,11 +592,27 @@ impl super::MinecraftLauncher {
             progress_callback(base_progress, format!("Checking {}...", mod_name));
 
             // Check if mod is already installed
+            // Use structural validation (ZIP magic) — a name-only check is
+            // permanently fooled by truncated jars from interrupted installs,
+            // causing "verified" installs that crash or show magenta textures.
             let mod_installed = if let Ok(entries) = fs::read_dir(&mods_dir) {
-                entries.flatten().any(|entry| {
+                let mut valid_found = false;
+                for entry in entries.flatten() {
                     let filename = entry.file_name().to_string_lossy().to_lowercase();
-                    filename.contains(&mod_name.to_lowercase()) && filename.ends_with(".jar")
-                })
+                    if filename.contains(&mod_name.to_lowercase()) && filename.ends_with(".jar") {
+                        let p = entry.path();
+                        if super::downloader::existing_file_ok(&p, None) {
+                            valid_found = true;
+                        } else {
+                            println!(
+                                "[Dragon] ✗ {} exists but is corrupt/truncated — will re-install",
+                                filename
+                            );
+                            let _ = fs::remove_file(&p);
+                        }
+                    }
+                }
+                valid_found
             } else {
                 false
             };
@@ -750,17 +784,33 @@ impl super::MinecraftLauncher {
                 "[Dragon] Checking if {} is already installed in mods folder...",
                 mod_name
             );
+            // A name match alone is not enough: a truncated jar from an interrupted
+            // install passes a name check forever and Fabric crashes (or renders the
+            // magenta missing-texture panorama) on every launch. Validate structure;
+            // delete corrupt matches so they get re-downloaded below.
             let mod_installed = if let Ok(entries) = fs::read_dir(&mods_dir) {
-                let installed = entries.flatten().any(|entry| {
+                let mut valid_found = false;
+                for entry in entries.flatten() {
                     let filename = entry.file_name().to_string_lossy().to_lowercase();
-                    filename.contains(&mod_name.to_lowercase()) && filename.ends_with(".jar")
-                });
-                if installed {
+                    if filename.contains(&mod_name.to_lowercase()) && filename.ends_with(".jar") {
+                        let p = entry.path();
+                        if super::downloader::existing_file_ok(&p, None) {
+                            valid_found = true;
+                        } else {
+                            println!(
+                                "[Dragon] ✗ {} exists but is corrupt/truncated — removing for re-download",
+                                filename
+                            );
+                            let _ = fs::remove_file(&p);
+                        }
+                    }
+                }
+                if valid_found {
                     println!("[Dragon] ✓ {} already installed", mod_name);
                 } else {
                     println!("[Dragon] ✗ {} not found in mods folder", mod_name);
                 }
-                installed
+                valid_found
             } else {
                 println!("[Dragon] ✗ Could not read mods directory");
                 false
@@ -793,7 +843,7 @@ impl super::MinecraftLauncher {
                         println!("[Dragon] File size: {} bytes", file.size);
                         println!("[Dragon] Download URL: {}", file.url);
 
-                        if let Ok(bytes) = self
+                        match self
                             .download_file_with_progress(&file.url, file.size, |p| {
                                 let download_progress = base_progress + 0.01 + (0.03 * p);
                                 progress_callback(
@@ -803,34 +853,59 @@ impl super::MinecraftLauncher {
                             })
                             .await
                         {
-                            println!("[Dragon] ✓ Downloaded {} ({} bytes)", mod_name, bytes.len());
+                            Ok(bytes) => {
+                                println!("[Dragon] ✓ Downloaded {} ({} bytes)", mod_name, bytes.len());
 
-                            let mod_path = mods_dir.join(&file.filename);
-                            println!("[Dragon] Saving to: {}", mod_path.display());
-
-                            match fs::write(&mod_path, &bytes) {
-                                Ok(_) => {
-                                    println!("[Dragon] ✓ File written successfully");
-
-                                    if mod_path.exists() {
-                                        println!(
-                                            "[Dragon] ✓✓ VERIFIED: {} installed to mods folder",
-                                            mod_name
-                                        );
-                                    } else {
-                                        println!("[Dragon] ✗✗ ERROR: File does not exist after write: {}", mod_path.display());
-                                    }
+                                // Sanity checks before committing: expected size (when
+                                // Modrinth provides one) and ZIP magic, so an HTML
+                                // block page from an AV/proxy is never saved as a jar.
+                                if file.size > 0 && bytes.len() as u64 != file.size {
+                                    return Err(format!(
+                                        "Downloaded {} is incomplete ({} of {} bytes). Please check your internet connection and try again.",
+                                        mod_name, bytes.len(), file.size
+                                    ));
                                 }
-                                Err(e) => {
-                                    println!("[Dragon] ✗ Failed to write file: {}", e);
-                                    return Err(format!("Failed to save {}: {}", mod_name, e));
+                                if bytes.len() < 4 || &bytes[..2] != b"PK" {
+                                    return Err(format!(
+                                        "Downloaded {} is not a valid jar (blocked or corrupted download). Please check your internet connection / antivirus and try again.",
+                                        mod_name
+                                    ));
                                 }
+
+                                let mod_path = mods_dir.join(&file.filename);
+                                println!("[Dragon] Saving to: {}", mod_path.display());
+
+                                // Atomic write: temp + rename, so an interrupted write
+                                // never leaves a truncated file under the final name.
+                                let tmp_path = mod_path.with_extension("jar.download");
+                                fs::write(&tmp_path, &bytes)
+                                    .and_then(|_| fs::rename(&tmp_path, &mod_path))
+                                    .map_err(|e| {
+                                        let _ = fs::remove_file(&tmp_path);
+                                        format!("Failed to save {}: {}", mod_name, e)
+                                    })?;
+                                println!(
+                                    "[Dragon] ✓✓ VERIFIED: {} installed to mods folder",
+                                    mod_name
+                                );
                             }
-                        } else {
-                            println!("[Dragon] ✗ Failed to download {}", mod_name);
+                            Err(e) => {
+                                println!("[Dragon] ✗ Failed to download {}", mod_name);
+                                // fabric-api is a hard dependency of the Dragon Client
+                                // mod — swallowing this failure used to produce a
+                                // "successful" install that crashed at launch.
+                                return Err(format!(
+                                    "Failed to download required mod {}: {}. Please check your internet connection and try again.",
+                                    mod_name, e
+                                ));
+                            }
                         }
                     } else {
                         println!("[Dragon] ✗ No files available for {}", mod_name);
+                        return Err(format!(
+                            "No downloadable files listed for required mod {} (Minecraft {}).",
+                            mod_name, mc_version
+                        ));
                     }
                 }
                 Ok(None) => {
@@ -838,9 +913,17 @@ impl super::MinecraftLauncher {
                         "[Dragon] ✗ {} not available for Minecraft {}",
                         mod_name, mc_version
                     );
+                    return Err(format!(
+                        "Required mod {} is not available for Minecraft {} (or the Modrinth API is unreachable). Please try again later.",
+                        mod_name, mc_version
+                    ));
                 }
                 Err(e) => {
                     println!("[Dragon] ✗ API error fetching {}: {}", mod_name, e);
+                    return Err(format!(
+                        "Could not reach Modrinth to fetch required mod {}: {}. Please check your internet connection and try again.",
+                        mod_name, e
+                    ));
                 }
             }
         }
@@ -1395,11 +1478,27 @@ impl super::MinecraftLauncher {
                 continue;
             }
 
+            // Use structural validation (ZIP magic) — a name-only check is
+            // permanently fooled by truncated jars from interrupted installs,
+            // causing "verified" installs that crash or show magenta textures.
             let mod_installed = if let Ok(entries) = fs::read_dir(&mods_dir) {
-                entries.flatten().any(|entry| {
+                let mut valid_found = false;
+                for entry in entries.flatten() {
                     let filename = entry.file_name().to_string_lossy().to_lowercase();
-                    filename.contains(&mod_name.to_lowercase()) && filename.ends_with(".jar")
-                })
+                    if filename.contains(&mod_name.to_lowercase()) && filename.ends_with(".jar") {
+                        let p = entry.path();
+                        if super::downloader::existing_file_ok(&p, None) {
+                            valid_found = true;
+                        } else {
+                            println!(
+                                "[Dragon] ✗ {} exists but is corrupt/truncated — will re-install",
+                                filename
+                            );
+                            let _ = fs::remove_file(&p);
+                        }
+                    }
+                }
+                valid_found
             } else {
                 false
             };
