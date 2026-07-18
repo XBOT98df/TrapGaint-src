@@ -3,27 +3,36 @@ package org.lwjgl.dragon.cursor;
 import java.lang.instrument.Instrumentation;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
+import net.bytebuddy.dynamic.ClassFileLocator;
 import net.bytebuddy.matcher.ElementMatchers;
 
 public class DragonCursorAgent {
     public static void premain(String args, Instrumentation inst) {
         try {
+            // The agent runs from the bootstrap loader (CursorAgentLoader appends the jar via
+            // appendToBootstrapClassLoaderSearch). On Java 9+ that makes classes loadable but NOT
+            // visible as resources, so Advice.to(X.class) fails with "Could not locate class file"
+            // and the whole GLFW transform aborts. The JVM also appends every -javaagent jar to the
+            // system class path, so read the advice bytecode through the system loader instead.
+            ClassFileLocator locator = new ClassFileLocator.Compound(
+                ClassFileLocator.ForClassLoader.of(DragonCursorAgent.class.getClassLoader()),
+                ClassFileLocator.ForClassLoader.ofSystemLoader());
             new AgentBuilder.Default()
                 .with(AgentBuilder.Listener.StreamWriting.toSystemOut().withErrorsOnly())
                 // Hook LWJGL 3 (1.13+)
                 .type(ElementMatchers.named("org.lwjgl.glfw.GLFW"))
                 .transform((builder, typeDescription, classLoader, module, protectionDomain) -> builder
-                    .visit(Advice.to(GlfwCreateWindowAdvice.class).on(ElementMatchers.named("glfwCreateWindow")))
-                    .visit(Advice.to(GlfwShowWindowAdvice.class).on(ElementMatchers.named("glfwShowWindow")))
-                    .visit(Advice.to(GlfwPollEventsAdvice.class).on(ElementMatchers.named("glfwPollEvents")))
-                    .visit(Advice.to(GlfwSetCursorAdvice.class).on(ElementMatchers.named("glfwSetCursor")))
-                    .visit(Advice.to(GlfwCreateStandardCursorAdvice.class).on(ElementMatchers.named("glfwCreateStandardCursor")))
-                    .visit(Advice.to(GlfwDestroyCursorAdvice.class).on(ElementMatchers.named("glfwDestroyCursor")))
+                    .visit(Advice.to(GlfwCreateWindowAdvice.class, locator).on(ElementMatchers.named("glfwCreateWindow")))
+                    .visit(Advice.to(GlfwShowWindowAdvice.class, locator).on(ElementMatchers.named("glfwShowWindow")))
+                    .visit(Advice.to(GlfwPollEventsAdvice.class, locator).on(ElementMatchers.named("glfwPollEvents")))
+                    .visit(Advice.to(GlfwSetCursorAdvice.class, locator).on(ElementMatchers.named("glfwSetCursor")))
+                    .visit(Advice.to(GlfwCreateStandardCursorAdvice.class, locator).on(ElementMatchers.named("glfwCreateStandardCursor")))
+                    .visit(Advice.to(GlfwDestroyCursorAdvice.class, locator).on(ElementMatchers.named("glfwDestroyCursor")))
                 )
                 // Hook LWJGL 2 (1.12.2 and older) - Hook Mouse.create() instead of Display.create()
                 .type(ElementMatchers.named("org.lwjgl.input.Mouse"))
                 .transform((builder, typeDescription, classLoader, module, protectionDomain) -> builder
-                    .visit(Advice.to(Lwjgl2MouseCreateAdvice.class).on(ElementMatchers.named("create")))
+                    .visit(Advice.to(Lwjgl2MouseCreateAdvice.class, locator).on(ElementMatchers.named("create")))
                 )
                 .installOn(inst);
         } catch (Throwable t) { }
@@ -94,6 +103,22 @@ public class DragonCursorAgent {
     }
 
     public static class GlfwCreateWindowAdvice {
+        @Advice.OnMethodEnter
+        public static void onEnter() {
+            // Borderless: strip the OS title bar / frame on vanilla/Fabric/Quilt launches
+            // (this agent runs on all non-Client launches). GLFW applies window hints at
+            // creation time, so set GLFW_DECORATED=GLFW_FALSE right before the window is
+            // made. Version-agnostic — org.lwjgl.glfw.GLFW is never obfuscated. Gated so
+            // it can be disabled with -Dtrapgaint.borderless=false.
+            if (!"false".equals(System.getProperty("trapgaint.borderless"))) {
+                try {
+                    Class<?> glfw = Class.forName("org.lwjgl.glfw.GLFW");
+                    // GLFW_DECORATED = 0x00020005, GLFW_FALSE = 0
+                    glfw.getMethod("glfwWindowHint", int.class, int.class)
+                        .invoke(null, 0x00020005, 0);
+                } catch (Throwable ignored) {}
+            }
+        }
         @Advice.OnMethodExit
         public static void onExit(@Advice.Return long windowHandle) {
             if (windowHandle == 0L) return;

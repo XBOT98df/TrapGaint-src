@@ -501,6 +501,45 @@ public class TrapGaintClientAgent {
                     debugLog("[TrapGaint] Icon resource not found: " + resPath);
                 }
             }
+            // Fully transparent texture used to blank the title-screen MINECRAFT logo and
+            // "Java Edition" banner on 1.14.4-1.19.3, where they are inline blits in
+            // TitleScreen.render (no LogoRenderer class to suppress). GL samples
+            // normalized UVs, so a 16x16 all-transparent image works for any blit size.
+            java.io.File transparent = new java.io.File(iconDir, "transparent.png");
+            java.awt.image.BufferedImage blank =
+                new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            javax.imageio.ImageIO.write(blank, "png", transparent);
+
+            // Repack the dragon into the vanilla Mojang-logo split-atlas layout.
+            // The loading screen blits mojangstudios.png as TWO tiles: the texture's
+            // TOP half (v 0..0.5) is drawn to the LEFT on-screen tile and the BOTTOM
+            // half (v 0.5..1) to the RIGHT tile, each tile ~2:1, forming one ~4:1 logo.
+            // A flat image gets its own halves spread apart (the gap you'd otherwise
+            // see), so we pre-slice: LEFT half of the dragon -> texture top region,
+            // RIGHT half -> texture bottom region, so it reassembles whole in-game.
+            buildMojangLogo(iconDir);
+
+            // Pre-scale the dragon for the Right Shift menu. The hub draws it at 70x70
+            // in the 960-wide virtual space (~150-280 physical px), and DynamicTexture
+            // samples nearest-neighbor with no mipmaps — blitting the raw 3840x3840
+            // source that small aliases badly. 280x280 matches the largest physical
+            // size (4K), so the remaining downscale is mild.
+            try {
+                java.io.File dragonSrc = new java.io.File(iconDir, "new-dragon.png");
+                if (dragonSrc.isFile()) {
+                    java.awt.image.BufferedImage full = javax.imageio.ImageIO.read(dragonSrc);
+                    if (full != null) {
+                        java.awt.image.BufferedImage menuLogo = highQualityScale(full, 280, 280);
+                        javax.imageio.ImageIO.write(menuLogo, "png",
+                            new java.io.File(iconDir, "menu-dragon.png"));
+                        debugLog("[TrapGaint] menu-dragon: " + full.getWidth() + "x" + full.getHeight()
+                            + " -> 280x280");
+                    }
+                }
+            } catch (Throwable t) {
+                debugLog("[TrapGaint] menu-dragon scale failed: " + t);
+            }
+
             System.setProperty("trapgaint.icons.dir", iconDir.getAbsolutePath());
             debugLog("[TrapGaint] Icons dir: " + iconDir.getAbsolutePath());
         } catch (Exception e) {
@@ -560,11 +599,18 @@ public class TrapGaintClientAgent {
             .type(ElementMatchers.any())
             .transform((builder, typeDescription, classLoader, module, protectionDomain) -> {
                 String className = typeDescription.getName();
-                final boolean isTitleScreen = TITLE_SCREEN_CLASSES.contains(className)
-                    || className.endsWith("TitleScreen")
+                // The bare obfuscated names in TITLE_SCREEN_CLASSES ("amu", "doy", ...)
+                // are per-VERSION: the same short name is reused for unrelated classes
+                // in other versions (on 1.21.10 "amu" is a registry class used during
+                // world creation — gutting it NPE'd world load). Only consult them when
+                // no mappings are loaded (pre-1.14 era); with mappings, isNamedClass
+                // resolves the current version's TitleScreen exactly.
+                final boolean isTitleScreen =
+                       className.endsWith("TitleScreen")
                     || className.endsWith("MainMenuScreen")
                     || className.endsWith("GuiMainMenu")
-                    || isNamedClass(className.replace('.', '/'), "net/minecraft/client/gui/screens/TitleScreen");
+                    || isNamedClass(className.replace('.', '/'), "net/minecraft/client/gui/screens/TitleScreen")
+                    || (!mappingsLoaded && TITLE_SCREEN_CLASSES.contains(className));
 
                 if (isTitleScreen) {
                     debugLog("[TrapGaint] TitleScreen logo/splash suppression transform: " + className);
@@ -578,6 +624,8 @@ public class TrapGaintClientAgent {
                                                  Implementation.Context implementationContext, TypePool typePool,
                                                  FieldList<FieldDescription.InDefinedShape> fields,
                                                  MethodList<?> methods, int writerFlags, int readerFlags) {
+                            final String selfInternal = instrumentedType.getInternalName();
+                            final String splashFieldObf = mf("net/minecraft/client/gui/screens/TitleScreen", "splash");
                             return new ClassVisitor(Opcodes.ASM9, classVisitor) {
                                 @Override
                                 public MethodVisitor visitMethod(int access, String name, String descriptor,
@@ -620,7 +668,34 @@ public class TrapGaintClientAgent {
                                                 }
                                                 return;
                                             }
+                                            // Suppress TitleScreen's inline raw-String draws: the bottom-left
+                                            // version line, bottom-right copyright, and rotated splash text on
+                                            // 1.14.4-1.19.x. Modern (1.20+) versions pass Component objects,
+                                            // so the String descriptor never matches there.
+                                            if (isTitleTextDrawCall(selfInternal, owner, n, d)) {
+                                                debugLog("[TrapGaint] Suppressing title text draw: " + owner + "." + n + d);
+                                                popArgs(d);
+                                                if (opcode != Opcodes.INVOKESTATIC) {
+                                                    super.visitInsn(Opcodes.POP);
+                                                }
+                                                return;
+                                            }
                                             super.visitMethodInsn(opcode, owner, n, d, isItf);
+                                        }
+
+                                        @Override
+                                        public void visitFieldInsn(int opcode, String owner, String n, String d) {
+                                            // Null out TitleScreen.splash reads so the yellow splash text never
+                                            // draws (1.14.4-1.19.x render it inline behind a null check; on
+                                            // 1.20+ the SplashRenderer-typed field is likewise null-checked).
+                                            if (opcode == Opcodes.GETFIELD && owner.equals(selfInternal)
+                                                    && d.startsWith("L")
+                                                    && (n.equals(splashFieldObf) || n.equals("splash") || n.equals("splashRenderer"))) {
+                                                super.visitInsn(Opcodes.POP);
+                                                super.visitInsn(Opcodes.ACONST_NULL);
+                                                return;
+                                            }
+                                            super.visitFieldInsn(opcode, owner, n, d);
                                         }
 
                                         @Override
@@ -679,6 +754,29 @@ public class TrapGaintClientAgent {
                                                                  String signature, String[] exceptions) {
                                     MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
                                     final boolean isNotClinit = !name.equals("<clinit>");
+
+                                    // Suppress the progress bar: LoadingOverlay's private
+                                    // void drawProgressBar(<ctx>, int, int, int, int, float)
+                                    // — descriptor (L<ctx>;IIIIF)V, uniform 1.16.5-1.21.11.
+                                    // Replace the body with a single RETURN. We write it
+                                    // eagerly and return a NON-chained no-op visitor so the
+                                    // original instructions AND their StackMapTable frames are
+                                    // dropped (this visitor preserves frames, so we must not
+                                    // leave stale ones). maxLocals must still cover the params.
+                                    if ((access & Opcodes.ACC_STATIC) == 0
+                                            && descriptor.startsWith("(L")
+                                            && descriptor.endsWith(";IIIIF)V")) {
+                                        debugLog("[TrapGaint] Suppressing LoadingOverlay progress bar: " + name + descriptor);
+                                        net.bytebuddy.jar.asm.Type[] pt =
+                                            net.bytebuddy.jar.asm.Type.getArgumentTypes(descriptor);
+                                        int locals = 1; // 'this' (non-static)
+                                        for (net.bytebuddy.jar.asm.Type t : pt) locals += t.getSize();
+                                        mv.visitCode();
+                                        mv.visitInsn(Opcodes.RETURN);
+                                        mv.visitMaxs(0, locals);
+                                        mv.visitEnd();
+                                        return new MethodVisitor(Opcodes.ASM9) {};
+                                    }
 
                                     return new MethodVisitor(Opcodes.ASM9, mv) {
                                         private int state = 0;
@@ -1637,6 +1735,133 @@ public class TrapGaintClientAgent {
             }
         });
 
+        // Raw ClassFileTransformer for VanillaPackResources — legacy resource override
+        // (1.16-1.18.2). MultiPackResourceManager only exists from 1.18.2 on; before
+        // that, everything (LoadingOverlay's Mojang logo, fonts, title textures) reads
+        // through VanillaPackResources.getResource(PackType, ResourceLocation) which
+        // returns a raw InputStream. Hook every method with that exact shape and return
+        // the override stream when one applies. On modern versions the same-named
+        // methods return IoSupplier, so the shape never matches and this is a no-op.
+        inst.addTransformer(new ClassFileTransformer() {
+            @Override
+            public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
+                                    ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+                try {
+                    if (className == null) return null;
+                    if (!className.contains("VanillaPackResources")
+                        && !isNamedClass(className, "net/minecraft/server/packs/VanillaPackResources")) return null;
+                    String rlInternal = mc("net/minecraft/resources/ResourceLocation");
+                    debugLog("[TrapGaint] Transforming VanillaPackResources: " + className);
+                    byte[] patched = classfileBuffer.clone();
+                    int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
+                    if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
+                    net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(patched);
+                    net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
+                        net.bytebuddy.jar.asm.ClassWriter.COMPUTE_FRAMES) {
+                        @Override protected String getCommonSuperClass(String t1, String t2) { return "java/lang/Object"; }
+                    };
+                    final boolean[] transformed = {false};
+                    net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
+                        @Override
+                        public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
+                            MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
+                            // getResource(PackType, ResourceLocation) — two shapes across eras:
+                            //  1.16-1.18.2: returns a raw InputStream  (Labk;Lvk;)Ljava/io/InputStream;
+                            //  1.19.4+    : returns an IoSupplier<InputStream>  (L..;L..;)L<iosupplier>;
+                            // Both take exactly (SomeObject, ResourceLocation).
+                            net.bytebuddy.jar.asm.Type[] argT =
+                                net.bytebuddy.jar.asm.Type.getArgumentTypes(desc);
+                            net.bytebuddy.jar.asm.Type retT =
+                                net.bytebuddy.jar.asm.Type.getReturnType(desc);
+                            // Arg 2 must be the resource-id class. Its NAME differs by era:
+                            // obf versions map ResourceLocation via mc(); 26.x is unobfuscated
+                            // but RENAMED the class to Identifier, so with empty mappings the
+                            // mc() literal never matches — accept both named forms explicitly.
+                            String rlDesc = argT.length == 2 ? argT[1].getDescriptor() : "";
+                            boolean rlOk = ("L" + rlInternal + ";").equals(rlDesc)
+                                || "Lnet/minecraft/resources/ResourceLocation;".equals(rlDesc)
+                                || "Lnet/minecraft/resources/Identifier;".equals(rlDesc);
+                            boolean shapeOk = (access & Opcodes.ACC_STATIC) == 0
+                                && !name.equals("<init>")
+                                && argT.length == 2
+                                && desc.startsWith("(L")
+                                && rlOk;
+                            final boolean rawStream = shapeOk
+                                && retT.getDescriptor().equals("Ljava/io/InputStream;");
+                            // IoSupplier return: an object type that is NOT InputStream/Optional/List.
+                            final boolean ioSupplier = shapeOk
+                                && retT.getSort() == net.bytebuddy.jar.asm.Type.OBJECT
+                                && !retT.getInternalName().equals("java/io/InputStream")
+                                && !retT.getInternalName().equals("java/util/Optional")
+                                && !retT.getInternalName().equals("java/util/List");
+                            if (!rawStream && !ioSupplier) return mv;
+                            final String iface = retT.getInternalName();
+                            debugLog("[TrapGaint] Hooking VanillaPackResources." + name + desc
+                                + (rawStream ? " (raw InputStream)" : " (IoSupplier " + iface + ")"));
+                            transformed[0] = true;
+                            return new MethodVisitor(Opcodes.ASM9, mv) {
+                                @Override
+                                public void visitCode() {
+                                    super.visitCode();
+                                    net.bytebuddy.jar.asm.Label tryStart = new net.bytebuddy.jar.asm.Label();
+                                    net.bytebuddy.jar.asm.Label tryEnd = new net.bytebuddy.jar.asm.Label();
+                                    net.bytebuddy.jar.asm.Label handler = new net.bytebuddy.jar.asm.Label();
+                                    net.bytebuddy.jar.asm.Label noOverride = new net.bytebuddy.jar.asm.Label();
+                                    net.bytebuddy.jar.asm.Label after = new net.bytebuddy.jar.asm.Label();
+                                    super.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Throwable");
+                                    super.visitLabel(tryStart);
+                                    // The agent lives on the bootstrap classloader, so the game
+                                    // class can link against it directly. arg 2 is the ResourceLocation.
+                                    super.visitVarInsn(Opcodes.ALOAD, 2);
+                                    super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Object",
+                                        "toString", "()Ljava/lang/String;", false);
+                                    if (rawStream) {
+                                        super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                            "org/trapgaint/client/agent/TrapGaintClientAgent",
+                                            "tryStreamOverride", "(Ljava/lang/String;)Ljava/io/InputStream;", false);
+                                        super.visitInsn(Opcodes.DUP);
+                                        super.visitJumpInsn(Opcodes.IFNULL, noOverride);
+                                        super.visitInsn(Opcodes.ARETURN);
+                                    } else {
+                                        super.visitLdcInsn(iface);
+                                        super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                            "org/trapgaint/client/agent/TrapGaintClientAgent",
+                                            "tryIoSupplierOverride",
+                                            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;", false);
+                                        super.visitInsn(Opcodes.DUP);
+                                        super.visitJumpInsn(Opcodes.IFNULL, noOverride);
+                                        super.visitTypeInsn(Opcodes.CHECKCAST, iface);
+                                        super.visitInsn(Opcodes.ARETURN);
+                                    }
+                                    super.visitLabel(noOverride);
+                                    super.visitInsn(Opcodes.POP);
+                                    super.visitLabel(tryEnd);
+                                    super.visitJumpInsn(Opcodes.GOTO, after);
+                                    super.visitLabel(handler);
+                                    super.visitInsn(Opcodes.POP);
+                                    super.visitLabel(after);
+                                }
+                            };
+                        }
+                    };
+                    cr.accept(cv, net.bytebuddy.jar.asm.ClassReader.SKIP_FRAMES);
+                    if (transformed[0]) {
+                        byte[] result = cw.toByteArray();
+                        if (originalMajor > 65) {
+                            result[6] = (byte)((originalMajor >> 8) & 0xFF);
+                            result[7] = (byte)(originalMajor & 0xFF);
+                        }
+                        debugLog("[TrapGaint] VanillaPackResources resource override injection complete");
+                        return result;
+                    }
+                } catch (Throwable e) {
+                    debugLog("[TrapGaint] VanillaPackResources transform FAILED: " + e);
+                    e.printStackTrace(System.err);
+                }
+                return null;
+            }
+        });
+
         // Raw ClassFileTransformer for MouseHandler — block camera rotation when mod menu is open
         inst.addTransformer(new ClassFileTransformer() {
             @Override
@@ -1776,12 +2001,21 @@ public class TrapGaintClientAgent {
             )
             .installOn(inst);
 
-        // Raw ClassFileTransformer for LWJGL's GLFW — neutralize glfwSetWindowIcon.
-        // On macOS, GLFW raises error 65548 ("Regular windows do not have icons") when
-        // an icon is set, and LWJGL's error callback turns that into a fatal exception.
-        // The org.lwjgl.glfw.GLFW class is NEVER obfuscated, so matching it by name works
-        // on every MC version (1.8 LWJGL2 has no such method, so it's simply skipped).
-        if (System.getProperty("os.name", "").toLowerCase().contains("mac")) {
+        // Raw ClassFileTransformer for LWJGL's GLFW. This is a RAW ASM transform (no
+        // ByteBuddy Advice / no ClassFileLocator), so unlike the Advice-based GLFW
+        // block below it installs reliably under -javaagent on the bootstrap loader.
+        // Two patches:
+        //  1) Borderless (all platforms, gated by -Dtrapgaint.borderless): prepend
+        //     glfwWindowHint(GLFW_DECORATED, GLFW_FALSE) to glfwCreateWindow's Java
+        //     body, so the OS title bar / frame is stripped. GLFW applies hints at
+        //     creation time, so setting it at the top of the wrapper is correct.
+        //  2) macOS only: neutralize glfwSetWindowIcon, which raises error 65548
+        //     ("Regular windows do not have icons") that LWJGL turns into a crash.
+        // org.lwjgl.glfw.GLFW is NEVER obfuscated, so name matching works on every
+        // MC version (1.8 LWJGL2 lacks these methods, so it's simply skipped).
+        final boolean borderless = !"false".equals(System.getProperty("trapgaint.borderless"));
+        final boolean isMac = System.getProperty("os.name", "").toLowerCase().contains("mac");
+        if (borderless || isMac) {
             inst.addTransformer(new ClassFileTransformer() {
                 @Override
                 public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
@@ -1790,36 +2024,55 @@ public class TrapGaintClientAgent {
                     if (!className.equals("org/lwjgl/glfw/GLFW")) return null;
                     try {
                         net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(classfileBuffer);
-                        net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr, 0);
+                        // COMPUTE_MAXS recomputes max stack/locals (needed because we
+                        // prepend to glfwCreateWindow); it leaves StackMapTable frames
+                        // untouched, which stays valid since we only add balanced,
+                        // straight-line code at method entry (no new locals/branches).
+                        net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
+                            net.bytebuddy.jar.asm.ClassWriter.COMPUTE_MAXS);
                         final boolean[] patchedAny = {false};
                         cr.accept(new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
                             @Override
                             public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
-                                // glfwSetWindowIcon(long, GLFWImage.Buffer) -> void.
-                                // Replace its entire body with a single RETURN.
-                                if (name.equals("glfwSetWindowIcon")) {
+                                boolean isNative = (access & Opcodes.ACC_NATIVE) != 0;
+
+                                // (1) glfwCreateWindow(...) — prepend the borderless hint.
+                                if (borderless && name.equals("glfwCreateWindow") && !isNative) {
+                                    patchedAny[0] = true;
+                                    MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                                        @Override
+                                        public void visitCode() {
+                                            super.visitCode();
+                                            // glfwWindowHint(GLFW_DECORATED=0x00020005, GLFW_FALSE=0)
+                                            super.visitLdcInsn(0x00020005);
+                                            super.visitInsn(Opcodes.ICONST_0);
+                                            super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                                "org/lwjgl/glfw/GLFW", "glfwWindowHint", "(II)V", false);
+                                        }
+                                    };
+                                }
+
+                                // (2) glfwSetWindowIcon(long, GLFWImage.Buffer) -> void:
+                                // replace body with a single RETURN (macOS only).
+                                if (isMac && name.equals("glfwSetWindowIcon")) {
                                     patchedAny[0] = true;
                                     MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
                                     mv.visitCode();
                                     mv.visitInsn(Opcodes.RETURN);
-                                    // maxLocals must still accommodate the method's arguments,
-                                    // otherwise the JVM rejects the class with
-                                    // "Arguments can't fit into locals". Compute the slot count
-                                    // from the descriptor (static method has no `this`).
                                     net.bytebuddy.jar.asm.Type[] argTypes =
                                         net.bytebuddy.jar.asm.Type.getArgumentTypes(descriptor);
                                     int locals = ((access & Opcodes.ACC_STATIC) == 0) ? 1 : 0;
                                     for (net.bytebuddy.jar.asm.Type t : argTypes) locals += t.getSize();
                                     mv.visitMaxs(0, locals);
                                     mv.visitEnd();
-                                    // Return a no-op visitor so the original body is discarded.
                                     return new MethodVisitor(Opcodes.ASM9) {};
                                 }
                                 return super.visitMethod(access, name, descriptor, signature, exceptions);
                             }
                         }, 0);
                         if (patchedAny[0]) {
-                            debugLog("[TrapGaint] Neutralized GLFW.glfwSetWindowIcon (macOS icon crash fix)");
+                            debugLog("[TrapGaint] Patched GLFW (borderless=" + borderless + ", macIconFix=" + isMac + ")");
                             return cw.toByteArray();
                         }
                         return null;
@@ -1831,41 +2084,10 @@ public class TrapGaintClientAgent {
             });
         }
 
-        // Fourth transformer: Right Shift Menu Hook
-        new AgentBuilder.Default()
-            .with(new AgentBuilder.Listener.Adapter() {
-                @Override
-                public void onTransformation(net.bytebuddy.description.type.TypeDescription typeDescription, ClassLoader classLoader, net.bytebuddy.utility.JavaModule module, boolean loaded, net.bytebuddy.dynamic.DynamicType dynamicType) {
-                    if (typeDescription.getName().contains("GLFW")) {
-                        System.err.println("[TrapGaint] Transformed GLFW!");
-                    }
-                }
-                @Override
-                public void onError(String typeName, ClassLoader classLoader, net.bytebuddy.utility.JavaModule module, boolean loaded, Throwable throwable) {
-                    if (typeName.contains("GLFW")) {
-                        System.err.println("[TrapGaint] Error transforming GLFW: " + throwable.getMessage());
-                        throwable.printStackTrace();
-                    }
-                }
-            })
-            .type(ElementMatchers.named("org.lwjgl.input.Keyboard")
-                .or(ElementMatchers.named("org.lwjgl.glfw.GLFW")))
-            .transform((builder, typeDescription, classLoader, module, protectionDomain) -> builder
-                .visit(net.bytebuddy.asm.Advice.to(KeyboardEventKeyAdvice.class).on(ElementMatchers.named("getEventKey")))
-                .visit(net.bytebuddy.asm.Advice.to(GlfwPollEventsAdvice.class).on(ElementMatchers.named("glfwPollEvents")))
-                .visit(net.bytebuddy.asm.Advice.to(GlfwCreateWindowAdvice.class).on(ElementMatchers.named("glfwCreateWindow")))
-            )
-            .installOn(inst);
-
-        // Fifth transformer: Raw OpenGL GUI Renderer Hook
-        new AgentBuilder.Default()
-            .type(ElementMatchers.named("org.lwjgl.opengl.Display")
-                .or(ElementMatchers.named("org.lwjgl.glfw.GLFW")))
-            .transform((builder, typeDescription, classLoader, module, protectionDomain) -> builder
-                .visit(net.bytebuddy.asm.Advice.to(Lwjgl2DisplayUpdateAdvice.class).on(ElementMatchers.named("update").and(ElementMatchers.takesArguments(0))))
-                .visit(net.bytebuddy.asm.Advice.to(GlfwSwapBuffersAdvice.class).on(ElementMatchers.named("glfwSwapBuffers")))
-            )
-            .installOn(inst);
+        // NOTE: The former fourth/fifth ByteBuddy transformers (GLFW / LWJGL2 Display
+        // advice) were removed: without a ClassFileLocator they never installed
+        // ("Could not locate class file" on every version), and their functionality
+        // is fully covered by the raw KeyboardHandler + GLFW transformers above.
     }
 
     private static void generateLoadFaceMethod(net.bytebuddy.jar.asm.ClassVisitor cv,
@@ -2627,7 +2849,7 @@ public class TrapGaintClientAgent {
             pushOffset(mv, 6, x2);
             pushOffset(mv, 7, y2);
             mv.visitLdcInsn(color);
-            String name = vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "fill") : "fill";
+            String name = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "fill") : "fill";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, name, "(IIIII)V", false);
         } else if (mcVersionNum >= 11600) {
             // 1.16-1.19: GuiComponent.fill(poseStack, x1, y1, x2, y2, color) — INVOKESTATIC
@@ -2674,7 +2896,12 @@ public class TrapGaintClientAgent {
             pushOffset(mv, 6, x);
             pushOffset(mv, 7, y);
             mv.visitLdcInsn(color);
-            String name = vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "drawString") : "text";
+            // Discriminate by mappingsLoaded, NOT vanillaMode: on unobfuscated 26.x
+            // runtimes vanillaMode is still true but no mappings load, so mm() returns
+            // the literal "drawString" — which does not exist on GuiGraphicsExtractor
+            // (26.x renamed it to text/centeredText) -> NoSuchMethodError, menu labels
+            // crash every frame. Obfuscated runtimes (mappings loaded) use the obf name.
+            String name = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "drawString") : "text";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, name,
                 "(L" + fontType + ";Ljava/lang/String;III)V", false);
         } else if (mcVersionNum >= 11600) {
@@ -2729,7 +2956,10 @@ public class TrapGaintClientAgent {
             pushOffset(mv, 6, centerX);
             pushOffset(mv, 7, y);
             mv.visitLdcInsn(color);
-            String name = vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "drawCenteredString") : "centeredText";
+            // Same mappingsLoaded discriminator as emitText: 26.x unobfuscated runtimes
+            // renamed drawCenteredString -> centeredText (this exact call was the
+            // NoSuchMethodError in the 26.1.2 production log).
+            String name = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "drawCenteredString") : "centeredText";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, name,
                 "(L" + fontType + ";Ljava/lang/String;III)V", false);
         } else if (mcVersionNum >= 11600) {
@@ -2803,7 +3033,7 @@ public class TrapGaintClientAgent {
             mv.visitInsn(Opcodes.FCONST_0);
             mv.visitInsn(Opcodes.FCONST_1);
             mv.visitInsn(Opcodes.FCONST_1);
-            String blitName = vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
+            String blitName = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, blitName,
                 md("(Lnet/minecraft/resources/Identifier;IIIIFFFF)V"), false);
         } else {
@@ -2842,7 +3072,7 @@ public class TrapGaintClientAgent {
             else mv.visitIntInsn(Opcodes.SIPUSH, w);
             if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
             else mv.visitIntInsn(Opcodes.SIPUSH, h);
-            String blitName2 = vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
+            String blitName2 = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, blitName2,
                 md("(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIFFIIII)V"), false);
         } else if (mcVersionNum >= 12000) {
@@ -2862,7 +3092,7 @@ public class TrapGaintClientAgent {
             else mv.visitIntInsn(Opcodes.SIPUSH, w);
             if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
             else mv.visitIntInsn(Opcodes.SIPUSH, h);
-            String blitName = vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
+            String blitName = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, blitName,
                 md("(Lnet/minecraft/resources/Identifier;IIFFIIII)V"), false);
         } else if (mcVersionNum >= 11700) {
@@ -3128,11 +3358,11 @@ public class TrapGaintClientAgent {
             // 1.20+: gg.guiWidth() / gg.guiHeight()
             mv.visitVarInsn(Opcodes.ALOAD, 2);
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
-                vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "guiWidth") : "guiWidth", "()I", false);
+                mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "guiWidth") : "guiWidth", "()I", false);
             mv.visitVarInsn(Opcodes.ISTORE, 4);
             mv.visitVarInsn(Opcodes.ALOAD, 2);
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
-                vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "guiHeight") : "guiHeight", "()I", false);
+                mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "guiHeight") : "guiHeight", "()I", false);
             mv.visitVarInsn(Opcodes.ISTORE, 5);
         } else if (mcVersionNum >= 11400) {
             // 1.14-1.19: Minecraft.getInstance().<window>.getGuiScaledWidth()/Height()
@@ -3191,7 +3421,10 @@ public class TrapGaintClientAgent {
             md("()Lnet/minecraft/client/renderer/texture/TextureManager;"), false);
         mv.visitVarInsn(Opcodes.ASTORE, 10);
         // Register each icon
-        String[] iconNames = {"armour-hud", "portion", "ping", "cps", "keystroke", "co-ordinate", "new-dragon", "capsule"};
+        // Index 6 (the hub logo) uses menu-dragon.png — a 280x280 high-quality
+        // downscale of new-dragon.png generated at premain — because the full-res
+        // source aliases badly at the 70x70 draw size (nearest-neighbor, no mipmaps).
+        String[] iconNames = {"armour-hud", "portion", "ping", "cps", "keystroke", "co-ordinate", "menu-dragon", "capsule"};
         for (int i = 0; i < iconNames.length; i++) {
             mv.visitVarInsn(Opcodes.ALOAD, 10);
             mv.visitIntInsn(Opcodes.BIPUSH, i);
@@ -3228,7 +3461,7 @@ public class TrapGaintClientAgent {
             // 1.21+: poseStack = gge.pose() -> Matrix3x2fStack
             mv.visitVarInsn(Opcodes.ALOAD, 2);
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
-                vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "pose") : "pose",
+                mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "pose") : "pose",
                 "()Lorg/joml/Matrix3x2fStack;", false);
             mv.visitVarInsn(Opcodes.ASTORE, 8);
             mv.visitVarInsn(Opcodes.ALOAD, 8);
@@ -3248,7 +3481,7 @@ public class TrapGaintClientAgent {
             // 1.20-1.20.x: poseStack = gge.pose() -> PoseStack
             mv.visitVarInsn(Opcodes.ALOAD, 2);
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
-                vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "pose") : "pose",
+                mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "pose") : "pose",
                 md("()Lcom/mojang/blaze3d/vertex/PoseStack;"), false);
             mv.visitVarInsn(Opcodes.ASTORE, 8);
             mv.visitVarInsn(Opcodes.ALOAD, 8);
@@ -3335,17 +3568,30 @@ public class TrapGaintClientAgent {
 
         mv.visitLabel(afterScale);
 
-        if (mcVersionNum >= 12100) {
-            // 1.21+: nextStratum() — advance render layer
+        // nextStratum() only exists on 1.21.6+ (GUI strata rewrite) and unobf 26.x.
+        // On 1.21-1.21.5 the mapping is absent, so mm() would fall back to the literal
+        // name and emit a call that doesn't exist on the obf class (NoSuchMethodError
+        // when the menu opens). Gate on the mapping actually resolving, not version.
+        String nsName = mappingsLoaded
+            ? methodMap.get("net/minecraft/client/gui/GuiGraphics.nextStratum")
+            : "nextStratum";
+        String ebName = mappingsLoaded
+            ? methodMap.get("com/mojang/blaze3d/systems/RenderSystem.enableBlend")
+            : "enableBlend";
+        if (mcVersionNum >= 12100 && nsName != null) {
+            // 1.21.6+/26.x: nextStratum() — advance render layer
             mv.visitVarInsn(Opcodes.ALOAD, 2);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
-                vanillaMode ? mm("net/minecraft/client/gui/GuiGraphics", "nextStratum") : "nextStratum", "()V", false);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g, nsName, "()V", false);
         } else if (mcVersionNum >= 11500) {
-            // 1.15-1.19: RenderSystem.enableBlend() + defaultBlendFunc()
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("com/mojang/blaze3d/systems/RenderSystem"),
-                mm("com/mojang/blaze3d/systems/RenderSystem", "enableBlend"), "()V", false);
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("com/mojang/blaze3d/systems/RenderSystem"),
-                mm("com/mojang/blaze3d/systems/RenderSystem", "defaultBlendFunc"), "()V", false);
+            if (ebName != null) {
+                // 1.15-1.21.4: RenderSystem.enableBlend() + defaultBlendFunc()
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("com/mojang/blaze3d/systems/RenderSystem"),
+                    ebName, "()V", false);
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("com/mojang/blaze3d/systems/RenderSystem"),
+                    mm("com/mojang/blaze3d/systems/RenderSystem", "defaultBlendFunc"), "()V", false);
+            }
+            // else: 1.21.5 — no nextStratum yet and enableBlend was removed with the
+            // RenderPipeline rework; GuiGraphics manages blend state itself, emit nothing.
         } else {
             // 1.8-1.14: GlStateManager.enableBlend()
             mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("com/mojang/blaze3d/platform/GlStateManager"),
@@ -3867,6 +4113,33 @@ public class TrapGaintClientAgent {
         return false;
     }
 
+    /**
+     * True for TitleScreen's inline text-draw helper calls on 1.14.4-1.19.x:
+     * drawString/drawCenteredString taking a raw String, e.g.
+     * 1.14.4  drawString:(Lcyu;Ljava/lang/String;III)V           (names unobfuscated)
+     * 1.16.5  b:(Ldfm;Ldku;Ljava/lang/String;III)V  INVOKESTATIC on the TitleScreen itself
+     * 1.19.4  b:(Lehe;Lenp;Ljava/lang/String;III)V
+     * These draw the bottom-left version line, bottom-right copyright, and splash.
+     * Modern (1.20+) TitleScreens pass Component objects, so the String descriptor
+     * never matches and this is a no-op there.
+     */
+    private static boolean isTitleTextDrawCall(String selfInternal, String owner, String name, String desc) {
+        if (!desc.endsWith("Ljava/lang/String;III)V")) return false;
+        // The draw helper lives on GuiComponent pre-1.20 and on GuiGraphics from 1.20
+        // on (1.21.10+ moved the version line to GuiGraphics.drawString(String,...));
+        // Screen delegates to both. Accept the call on any of them, plus static
+        // helpers on the TitleScreen class itself (1.16.x compiles them as INVOKESTATIC).
+        if (!(owner.equals(selfInternal)
+                || owner.equals(mc("net/minecraft/client/gui/GuiComponent"))
+                || owner.equals(mc("net/minecraft/client/gui/GuiGraphics"))
+                || owner.equals(mc("net/minecraft/client/gui/screens/Screen")))) return false;
+        return name.equals("drawString") || name.equals("drawCenteredString")
+            || name.equals(mm("net/minecraft/client/gui/GuiComponent", "drawString"))
+            || name.equals(mm("net/minecraft/client/gui/GuiComponent", "drawCenteredString"))
+            || name.equals(mm("net/minecraft/client/gui/GuiGraphics", "drawString"))
+            || name.equals(mm("net/minecraft/client/gui/GuiGraphics", "drawCenteredString"));
+    }
+
     private static boolean isSplashRenderCall(String owner, String name, String desc) {
         if (isNamedClass(owner, "net/minecraft/client/gui/components/SplashRenderer")) {
             String splashRender = mm("net/minecraft/client/gui/components/SplashRenderer", "render");
@@ -3913,6 +4186,214 @@ public class TrapGaintClientAgent {
         return count;
     }
 
+    /**
+     * Maps a resource path to the override file (inside trapgaint.icons.dir) that
+     * should replace it, or null for no override. Shared by the modern
+     * MultiPackResourceManager hook (tryFontOverride) and the legacy
+     * VanillaPackResources hook (tryStreamOverride).
+     */
+    static String resolveResourceOverride(String path) {
+        if (path.contains("textures/font/")) {
+            if (path.contains("ascii.png")) return "font-ascii.png";
+            if (path.contains("accented.png")) return "font-accented.png";
+            if (path.contains("nonlatin_european.png")) return "font-nonlatin.png";
+            return null;
+        }
+        // Mojang Studios loading-screen logo -> dragon (1.16+ mojangstudios.png,
+        // 1.14-1.15 mojang.png). Uses the split-atlas-packed variant, NOT the flat
+        // new-dragon.png, because the loading screen slices this texture in half.
+        if (path.contains("mojangstudios.png") || path.contains("mojang.png")) {
+            return "mojang-logo.png";
+        }
+        // Title-screen MINECRAFT logo + "Java Edition" banner: on 1.14.4-1.19.3 these
+        // are inline blits in TitleScreen.render (no LogoRenderer to suppress), so
+        // blank them at the texture level to match what 26.x looks like.
+        if (path.contains("textures/gui/title/minecraft.png")
+                || path.contains("textures/gui/title/edition.png")) {
+            return "transparent.png";
+        }
+        return null;
+    }
+
+    /**
+     * Writes iconDir/mojang-logo.png: the dragon (new-dragon.png) pre-arranged into
+     * the vanilla Mojang-logo split-atlas layout so the loading screen renders it
+     * whole instead of slicing it in half.
+     *
+     * Vanilla mojangstudios.png is 512x512 and is drawn as two tiles: the texture's
+     * top half (rows 0..256) goes to the LEFT on-screen tile, the bottom half
+     * (rows 256..512) to the RIGHT tile, and the tiles abut at screen center. So a
+     * logo that should read continuously left-to-right must have its LEFT visual
+     * half in the texture's top region and its RIGHT visual half in the bottom
+     * region. We fit the dragon (aspect-preserved) into a 4:1 canvas, split it down
+     * the middle, and stack the two halves.
+     */
+    /**
+     * Scales an image to the target size with minimal aliasing. A single bicubic
+     * step from a very large source (3840px) down to ~1024px still leaves shimmer;
+     * halving the dimensions repeatedly until within 2x of the target, then one final
+     * bicubic step, averages many source texels per output texel for a clean result.
+     */
+    static java.awt.image.BufferedImage highQualityScale(java.awt.image.BufferedImage src, int tw, int th) {
+        java.awt.image.BufferedImage cur = src;
+        int cw = src.getWidth(), ch = src.getHeight();
+        while (cw > tw * 2 || ch > th * 2) {
+            cw = Math.max(tw, cw / 2);
+            ch = Math.max(th, ch / 2);
+            java.awt.image.BufferedImage tmp =
+                new java.awt.image.BufferedImage(cw, ch, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.awt.Graphics2D g2 = tmp.createGraphics();
+            g2.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g2.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING,
+                java.awt.RenderingHints.VALUE_RENDER_QUALITY);
+            g2.drawImage(cur, 0, 0, cw, ch, null);
+            g2.dispose();
+            cur = tmp;
+        }
+        if (cw == tw && ch == th) return cur;
+        java.awt.image.BufferedImage out =
+            new java.awt.image.BufferedImage(tw, th, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D g2 = out.createGraphics();
+        g2.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+            java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g2.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING,
+            java.awt.RenderingHints.VALUE_RENDER_QUALITY);
+        g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
+            java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+        g2.drawImage(cur, 0, 0, tw, th, null);
+        g2.dispose();
+        return out;
+    }
+
+    static void buildMojangLogo(java.io.File iconDir) {
+        try {
+            java.io.File src = new java.io.File(iconDir, "new-dragon.png");
+            if (!src.isFile()) { debugLog("[TrapGaint] mojang-logo: new-dragon.png missing"); return; }
+            java.awt.image.BufferedImage dragon = javax.imageio.ImageIO.read(src);
+            if (dragon == null) { debugLog("[TrapGaint] mojang-logo: could not read new-dragon.png"); return; }
+
+            // The texture edge is NOT fixed to vanilla's 512: GL samples UVs normalized,
+            // so a bigger texture renders sharper at the same on-screen size. The dragon
+            // fits the 4:1 canvas by height, so at TEX=512 it lands in only ~256px tall
+            // (a 15x downscale from the 3840px source -> visibly pixelated). Bump to 2048
+            // so the dragon keeps ~1024px of detail. Cap by the source so we never upscale.
+            int edge = 2048;
+            int maxBySource = Integer.highestOneBit(Math.max(1, dragon.getWidth()));
+            if (maxBySource < edge) edge = Math.max(512, maxBySource);
+            final int TEX = edge;         // output texture edge (power of two)
+            final int HALF = TEX / 2;     // each atlas region is TEX x HALF
+            // On-screen the logo spans two 2:1 tiles => 4:1 overall. Match that so the
+            // dragon isn't distorted: canvas is (TEX*2) x (HALF), then each TEX-wide
+            // visual half maps to one TEX x HALF atlas region.
+            java.awt.image.BufferedImage canvas =
+                new java.awt.image.BufferedImage(TEX * 2, HALF, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.awt.Graphics2D g = canvas.createGraphics();
+            // High-quality downscale: bicubic + quality/AA hints instead of bilinear.
+            g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING,
+                java.awt.RenderingHints.VALUE_RENDER_QUALITY);
+            g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
+                java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+            // Fit dragon into canvas preserving aspect, centered.
+            double scale = Math.min((double)(TEX * 2) / dragon.getWidth(),
+                                    (double) HALF / dragon.getHeight());
+            int dw = Math.max(1, (int) Math.round(dragon.getWidth() * scale));
+            int dh = Math.max(1, (int) Math.round(dragon.getHeight() * scale));
+            int dx = (TEX * 2 - dw) / 2;
+            int dy = (HALF - dh) / 2;
+            // Progressive halving for large reductions avoids the aliasing a single
+            // big bicubic step leaves behind.
+            java.awt.image.BufferedImage fitted = highQualityScale(dragon, dw, dh);
+            g.drawImage(fitted, dx, dy, null);
+            g.dispose();
+
+            java.awt.image.BufferedImage tex =
+                new java.awt.image.BufferedImage(TEX, TEX, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.awt.Graphics2D tg = tex.createGraphics();
+            // Left visual half -> top atlas region; right visual half -> bottom region.
+            tg.drawImage(canvas.getSubimage(0, 0, TEX, HALF), 0, 0, null);
+            tg.drawImage(canvas.getSubimage(TEX, 0, TEX, HALF), 0, HALF, null);
+            tg.dispose();
+
+            javax.imageio.ImageIO.write(tex, "png", new java.io.File(iconDir, "mojang-logo.png"));
+            debugLog("[TrapGaint] mojang-logo: built split-atlas logo ("
+                + dragon.getWidth() + "x" + dragon.getHeight() + " -> " + TEX + "x" + TEX
+                + ", dragon fit " + dw + "x" + dh + ")");
+        } catch (Throwable t) {
+            debugLog("[TrapGaint] mojang-logo build failed: " + t);
+        }
+    }
+
+    /**
+     * Legacy-path resource override used by the VanillaPackResources hook on
+     * 1.16-1.18.2, whose getResource(PackType, ResourceLocation) returns a raw
+     * InputStream (no Resource wrapper, no Optional). Returns null for no override.
+     */
+    public static java.io.InputStream tryStreamOverride(String path) {
+        try {
+            java.io.File file = resolveOverrideFile(path);
+            if (file == null) return null;
+            debugLog("[TrapGaint] Resource stream override: " + path + " -> " + file);
+            return new java.io.FileInputStream(file);
+        } catch (Throwable t) {
+            debugLog("[TrapGaint] tryStreamOverride failed: " + t);
+            return null;
+        }
+    }
+
+    /** Resolves a resource path to the override File under trapgaint.icons.dir, or null. */
+    static java.io.File resolveOverrideFile(String path) {
+        if (path == null) return null;
+        String iconsDir = System.getProperty("trapgaint.icons.dir");
+        if (iconsDir == null) return null;
+        String overrideFile = resolveResourceOverride(path);
+        if (overrideFile == null) return null;
+        java.io.File file = new java.io.File(iconsDir, overrideFile);
+        if (!file.exists()) {
+            debugLog("[TrapGaint] Override file not found: " + file);
+            return null;
+        }
+        return file;
+    }
+
+    /**
+     * Modern-path (1.19.4+) resource override. VanillaPackResources.getResource here
+     * returns an IoSupplier<InputStream> rather than a raw stream, so we can't just
+     * hand back a FileInputStream — we build a Proxy implementing the version's
+     * IoSupplier interface (akz/auh/avg/bar, name differs per version, passed in as
+     * ifaceInternal) whose get() reopens our override file. Returns null (no
+     * override) when the path doesn't match, so the game's own supplier is used.
+     * On 1.21.11 the loading screen goes through the ResourceManager, which still
+     * pulls the vanilla pack's IoSupplier from this same method, so this covers it too.
+     */
+    public static Object tryIoSupplierOverride(String path, String ifaceInternal) {
+        try {
+            final java.io.File file = resolveOverrideFile(path);
+            if (file == null) return null;
+            Class<?> iface = Class.forName(ifaceInternal.replace('/', '.'), true,
+                Thread.currentThread().getContextClassLoader());
+            debugLog("[TrapGaint] Resource IoSupplier override: " + path + " -> " + file
+                + " (" + ifaceInternal + ")");
+            return java.lang.reflect.Proxy.newProxyInstance(iface.getClassLoader(),
+                new Class[]{iface}, new java.lang.reflect.InvocationHandler() {
+                    @Override
+                    public Object invoke(Object proxy, java.lang.reflect.Method m, Object[] a) throws Throwable {
+                        String mn = m.getName();
+                        if (mn.equals("get")) return new java.io.FileInputStream(file);
+                        if (mn.equals("toString")) return "trapgaint-io-supplier";
+                        if (mn.equals("hashCode")) return System.identityHashCode(proxy);
+                        if (mn.equals("equals")) return proxy == (a == null ? null : a[0]);
+                        return null;
+                    }
+                });
+        } catch (Throwable t) {
+            debugLog("[TrapGaint] tryIoSupplierOverride failed: " + t);
+            return null;
+        }
+    }
+
     // Helper: check if a resource path is a font texture and return override Optional<Resource>
     @SuppressWarnings("unchecked")
     public static java.util.Optional tryFontOverride(String path) {
@@ -3926,14 +4407,7 @@ public class TrapGaintClientAgent {
             // Also handles the Mojang loading-screen logo so it shows the dragon on every
             // version where that overlay exists (1.16+ uses mojangstudios.png, 1.14-1.15
             // uses mojang.png). 1.8-1.13 have no loading overlay, so this never matches there.
-            String overrideFile = null;
-            if (path.contains("textures/font/")) {
-                if (path.contains("ascii.png")) overrideFile = "font-ascii.png";
-                else if (path.contains("accented.png")) overrideFile = "font-accented.png";
-                else if (path.contains("nonlatin_european.png")) overrideFile = "font-nonlatin.png";
-            } else if (path.contains("mojangstudios.png") || path.contains("mojang.png")) {
-                overrideFile = "new-dragon.png";
-            }
+            String overrideFile = resolveResourceOverride(path);
             if (overrideFile == null) return java.util.Optional.empty();
 
             String fullPath = iconsDir + "/" + overrideFile;
@@ -4077,104 +4551,6 @@ public class TrapGaintClientAgent {
         public static void onExit(
                 @net.bytebuddy.asm.Advice.Return(readOnly = false) int returnValue) {
             returnValue = 0xFF000000;
-        }
-    }
-
-    // Advice: intercept LWJGL 2 Right Shift
-    public static class KeyboardEventKeyAdvice {
-        @net.bytebuddy.asm.Advice.OnMethodExit
-        public static void onExit(@net.bytebuddy.asm.Advice.Return int returnValue) {
-            if ("true".equals(System.getProperty("trapgaint.client.active"))) {
-                if (returnValue == 54) { // KEY_RSHIFT
-                    try {
-                        Class<?> keyboard = Class.forName("org.lwjgl.input.Keyboard");
-                        boolean state = (Boolean) keyboard.getMethod("getEventKeyState").invoke(null);
-                        if (state) {
-                            if ("true".equals(System.getProperty("trapgaint.rshift.pressed"))) {
-                                System.clearProperty("trapgaint.rshift.pressed");
-                                System.err.println("[TrapGaint] Right Shift toggled OFF (LWJGL 2)");
-                            } else {
-                                System.setProperty("trapgaint.rshift.pressed", "true");
-                                System.err.println("[TrapGaint] Right Shift toggled ON (LWJGL 2)! Opening Lunar-style menu...");
-                            }
-                        }
-                    } catch (Exception e) {}
-                }
-            }
-        }
-    }
-
-    // Advice: intercept LWJGL 3 glfwPollEvents
-    public static class GlfwPollEventsAdvice {
-        @net.bytebuddy.asm.Advice.OnMethodExit
-        public static void onExit() {
-            if ("true".equals(System.getProperty("trapgaint.client.active"))) {
-                try {
-                    String winProp = System.getProperty("trapgaint.glfw.window");
-                    if (winProp != null) {
-                        long window = Long.parseLong(winProp);
-                        Class<?> glfw = Class.forName("org.lwjgl.glfw.GLFW");
-                        int state = (Integer) glfw.getMethod("glfwGetKey", long.class, int.class).invoke(null, window, 344); // GLFW_KEY_RIGHT_SHIFT = 344
-                        
-                        boolean isPressed = (state == 1); // GLFW_PRESS
-                        
-                        // We need a debounce/previous state tracker for polling
-                        String wasPressedStr = System.getProperty("trapgaint.rshift.rawstate");
-                        boolean wasPressed = "true".equals(wasPressedStr);
-                        
-                        if (isPressed && !wasPressed) {
-                            // Key just went down
-                            System.setProperty("trapgaint.rshift.rawstate", "true");
-                            
-                            if ("true".equals(System.getProperty("trapgaint.rshift.pressed"))) {
-                                System.clearProperty("trapgaint.rshift.pressed");
-                                System.err.println("[TrapGaint] Right Shift toggled OFF (LWJGL 3)");
-                            } else {
-                                System.setProperty("trapgaint.rshift.pressed", "true");
-                                System.err.println("[TrapGaint] Right Shift toggled ON (LWJGL 3)! Opening Lunar-style menu...");
-                            }
-                        } else if (!isPressed && wasPressed) {
-                            System.clearProperty("trapgaint.rshift.rawstate");
-                        }
-                    }
-                } catch (Exception e) {}
-            }
-        }
-    }
-    
-    // Advice: intercept LWJGL 3 glfwCreateWindow to capture window handle
-    public static class GlfwCreateWindowAdvice {
-        @net.bytebuddy.asm.Advice.OnMethodExit
-        public static void onExit(@net.bytebuddy.asm.Advice.Return long windowHandle) {
-            if (windowHandle != 0L) {
-                System.setProperty("trapgaint.glfw.window", String.valueOf(windowHandle));
-            }
-        }
-    }
-
-    // Advice: intercept LWJGL 2 Display.update() to render overlay
-    public static class Lwjgl2DisplayUpdateAdvice {
-        @net.bytebuddy.asm.Advice.OnMethodEnter
-        public static void onEnter() {
-            try {
-                Class<?> renderer = Class.forName("org.trapgaint.client.agent.overlay.LunarMenuRenderer");
-                renderer.getMethod("render").invoke(null);
-            } catch (Throwable t) {
-                // Ignore if renderer not found
-            }
-        }
-    }
-
-    // Advice: intercept LWJGL 3 glfwSwapBuffers to render overlay
-    public static class GlfwSwapBuffersAdvice {
-        @net.bytebuddy.asm.Advice.OnMethodEnter
-        public static void onEnter(@net.bytebuddy.asm.Advice.Argument(0) long windowHandle) {
-            try {
-                Class<?> renderer = Class.forName("org.trapgaint.client.agent.overlay.LunarMenuRenderer");
-                renderer.getMethod("render").invoke(null);
-            } catch (Throwable t) {
-                // Ignore if renderer not found
-            }
         }
     }
 

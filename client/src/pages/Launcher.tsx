@@ -3796,13 +3796,35 @@ export default function Launcher() {
       const releases = allVersions.filter((v: any) => v.type === "release");
       setClientVersionsData(releases);
 
-      const clientExcludedPrefixes = ["1.10", "1.11", "1.12", "1.13", "1.15"];
+      // Client agent capability gate: the TrapGaint client agent only functions on
+      // versions it has obfuscation mappings for (trapgaint_assets/mappings/mappings.json
+      // covers 1.14.4 and 1.15 through 1.21.11), legacy-mapped 1.8.x, or unobfuscated
+      // 26.x+ runtimes. Offering anything else yields a client whose features silently
+      // no-op (e.g. 1.14.1: "no obfuscation mappings ... will NOT apply").
+      // 1.12/1.13 have legacy mappings in the agent but stay excluded (pre-existing decision).
+      const CLIENT_MAX_MAPPED: [number, number] = [21, 11]; // bump when mappings.json is regenerated
+      const isClientSupported = (id: string): boolean => {
+        const m = /^(\d+)\.(\d+)(?:\.(\d+))?$/.exec(String(id));
+        if (!m) return false;
+        const maj = parseInt(m[1], 10);
+        const min = parseInt(m[2], 10);
+        const pat = parseInt(m[3] || "0", 10);
+        if (maj >= 26) return true;      // unobfuscated modern runtime, no mappings needed
+        if (maj !== 1) return false;
+        if (min === 8) return true;      // legacy hardcoded mappings (1.8-1.8.9)
+        if (min === 14) return pat >= 4; // Mojang official mappings start at 1.14.4
+        if (min >= 15) {
+          return min < CLIENT_MAX_MAPPED[0]
+            || (min === CLIENT_MAX_MAPPED[0] && pat <= CLIENT_MAX_MAPPED[1]);
+        }
+        return false;                    // 1.9-1.13 unsupported/excluded
+      };
+
       const clientCats = VERSION_CATEGORIES
-        .filter(cat => !clientExcludedPrefixes.some(ex => cat.id === ex))
         .map(cat => ({
           ...cat,
           versions: releases
-            .filter((v: any) => String(v.id).startsWith(cat.id))
+            .filter((v: any) => String(v.id).startsWith(cat.id) && isClientSupported(String(v.id)))
             .map((v: any) => v.id),
         }))
         .filter(cat => cat.versions.length > 0);
