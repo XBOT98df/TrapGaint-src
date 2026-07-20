@@ -227,6 +227,42 @@ impl super::MinecraftLauncher {
             return Err(format!("Minecraft {} must be installed first. Please install vanilla Minecraft {} before installing Forge.", forge_version.mc_version, forge_version.mc_version));
         }
 
+        // Forge must use the same runtime selection rules as game launch. The old
+        // Forge-only mapping incorrectly selected Java 17 for 1.20.5+ and future
+        // versions, causing the installer to fall back to its GUI path.
+        let installer_path = self.game_dir.join("forge-installer.jar");
+        let _ = fs::remove_file(&installer_path);
+        let required_java = Self::get_required_java_version(&forge_version.mc_version);
+        if self
+            .find_java_for_version(&forge_version.mc_version)
+            .is_none()
+        {
+            progress_callback(
+                0.04,
+                format!(
+                    "Java {} is required for Forge. Installing it...",
+                    required_java
+                ),
+            );
+            let java_progress = |progress: f32, status: String| {
+                progress_callback(0.04 + progress.clamp(0.0, 1.0) * 0.06, status);
+            };
+            self.install_preferred_java_version(
+                &forge_version.mc_version,
+                required_java,
+                &java_progress,
+            )
+            .await
+            .map_err(|error| {
+                format!(
+                    "Forge needs Java {} for Minecraft {}, but it could not be installed: {}",
+                    required_java, forge_version.mc_version, error
+                )
+            })?;
+        }
+
+        let java_path = self.find_java_for_forge(&forge_version.mc_version)?;
+
         // Create launcher_profiles.json if it doesn't exist (required by Forge installer)
         let profiles_path = self.game_dir.join("launcher_profiles.json");
         if !profiles_path.exists() {
@@ -257,8 +293,6 @@ impl super::MinecraftLauncher {
             .build()
             .map_err(|e| e.to_string())?;
 
-        let installer_path = self.game_dir.join("forge-installer.jar");
-
         println!(
             "Downloading Forge installer from: {}",
             forge_version.installer_url
@@ -288,8 +322,6 @@ impl super::MinecraftLauncher {
         );
 
         // Run Forge installer
-        let java_path = self.find_java_for_forge(&forge_version.mc_version)?;
-
         println!("Using Java: {}", java_path);
         println!("Game dir: {:?}", self.game_dir);
 
@@ -297,7 +329,16 @@ impl super::MinecraftLauncher {
         // Old Forge installers don't support --installClient, they need different handling
         let mc_parts: Vec<&str> = forge_version.mc_version.split('.').collect();
         let is_old_forge = if mc_parts.len() >= 2 {
-            mc_parts[1].parse::<u32>().map(|v| v < 13).unwrap_or(false)
+            // Check major version first - 26.x, 25.x etc are new format
+            // Only 1.x versions need minor version check
+            let major = mc_parts[0].parse::<u32>().unwrap_or(1);
+            if major == 1 {
+                // For 1.x versions, check if minor < 13 (1.12.2 and earlier)
+                mc_parts[1].parse::<u32>().map(|v| v < 13).unwrap_or(false)
+            } else {
+                // All non-1.x versions (26.x, 25.x, etc.) are new format
+                false
+            }
         } else {
             false
         };
@@ -333,12 +374,63 @@ impl super::MinecraftLauncher {
                 self.install_old_forge_manually(&forge_version, &installer_path)
                     .await?;
 
-                // Return a fake successful output
-                std::process::Output {
-                    status: std::process::ExitStatus::default(),
-                    stdout: b"Manual installation completed".to_vec(),
-                    stderr: Vec::new(),
+                // Skip exit code check for manual installation - the install_old_forge_manually
+                // function already validates success by checking the version JSON exists and
+                // all libraries downloaded correctly. Jump directly to version verification.
+                progress_callback(
+                    1.0,
+                    format!("Forge {} installed successfully!", forge_version.mc_version),
+                );
+
+                // Clean up installer
+                let _ = fs::remove_file(&installer_path);
+
+                // Find installed version name and return early
+                let possible_names = vec![
+                    format!(
+                        "{}-forge-{}",
+                        forge_version.mc_version, forge_version.forge_version
+                    ),
+                    format!(
+                        "{}-forge{}",
+                        forge_version.mc_version, forge_version.forge_version
+                    ),
+                    format!(
+                        "forge-{}-{}",
+                        forge_version.mc_version, forge_version.forge_version
+                    ),
+                ];
+
+                for name in &possible_names {
+                    let version_dir = self.versions_dir.join(name);
+                    let json_path = version_dir.join(format!("{}.json", name));
+                    if json_path.exists() {
+                        // Create profile in state system
+                        let profile = super::state::Profile {
+                            id: name.clone(),
+                            name: format!("Forge {}", forge_version.mc_version),
+                            game_version: forge_version.mc_version.clone(),
+                            loader: "forge".to_string(),
+                            loader_version: Some(forge_version.forge_version.clone()),
+                            install_stage: super::state::InstallStage::Installed,
+                            java_path: None,
+                            java_version: None,
+                            memory_mb: None,
+                            created: chrono::Utc::now(),
+                            modified: chrono::Utc::now(),
+                            last_played: None,
+                            icon_url: None,
+                            project_id: None,
+                            version_id: None,
+                            mod_count: None,
+                        };
+                        self.state.upsert_profile(&profile).ok();
+                        println!("[Forge] Created profile in state: {}", name);
+                        return Ok(name.clone());
+                    }
                 }
+
+                return Err("Manual Forge installation completed but version files not found".to_string());
             } else {
                 result.unwrap()
             }
@@ -364,8 +456,10 @@ impl super::MinecraftLauncher {
 
             println!("Running: {:?}", cmd);
 
-            cmd.output()
-                .map_err(|e| format!("Failed to run Forge installer: {}", e))?
+            cmd.output().map_err(|e| {
+                let _ = fs::remove_file(&installer_path);
+                format!("Failed to run Forge installer: {}", e)
+            })?
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -380,10 +474,13 @@ impl super::MinecraftLauncher {
         // but modern Forge writes the JSON early, so a non-zero exit still looks
         // "installed" while the library tree is incomplete. Fail fast here.
         if !output.status.success() {
+            let _ = fs::remove_file(&installer_path);
             // Collect all errors from stderr for a readable message.
             let err_lines: Vec<&str> = stderr
                 .lines()
-                .filter(|l| l.to_lowercase().contains("error") || l.to_lowercase().contains("exception"))
+                .filter(|l| {
+                    l.to_lowercase().contains("error") || l.to_lowercase().contains("exception")
+                })
                 .take(5)
                 .collect();
             let detail = if err_lines.is_empty() {
@@ -576,8 +673,10 @@ impl super::MinecraftLauncher {
         // Example: libraries/net/minecraftforge/forge/1.8.9-11.15.1.2318-1.8.9/forge-1.8.9-11.15.1.2318-1.8.9.jar
         let forge_lib_path = if forge_version.mc_version.starts_with("1.") {
             let parts: Vec<&str> = forge_version.mc_version.split('.').collect();
-            let is_old_forge =
-                parts.len() >= 2 && parts[1].parse::<u32>().map(|v| v < 13).unwrap_or(false);
+            // Check if major version is 1 and minor version < 13
+            let is_old_forge = parts.len() >= 2
+                && parts[0] == "1"
+                && parts[1].parse::<u32>().map(|v| v < 13).unwrap_or(false);
 
             if is_old_forge {
                 // Old format: mc-forge-mc
@@ -593,6 +692,7 @@ impl super::MinecraftLauncher {
                 )
             }
         } else {
+            // Non-1.x versions (26.x, etc.) always use new format
             format!(
                 "{}-{}",
                 forge_version.mc_version, forge_version.forge_version
@@ -621,8 +721,9 @@ impl super::MinecraftLauncher {
                 let lib_path = forge_lib_dir.join(&jar_filename);
 
                 let mut contents = Vec::new();
-                file.read_to_end(&mut contents)
-                    .map_err(|e| format!("Failed to read {} from installer: {}", jar_filename, e))?;
+                file.read_to_end(&mut contents).map_err(|e| {
+                    format!("Failed to read {} from installer: {}", jar_filename, e)
+                })?;
                 // Write atomically: temp path then rename so a partial file never
                 // survives as a valid-looking jar.
                 let tmp = lib_path.with_extension("tmp_extract");
@@ -638,7 +739,10 @@ impl super::MinecraftLauncher {
                     fs::write(&tmp2, &contents)
                         .and_then(|_| fs::rename(&tmp2, &non_universal_path))
                         .map_err(|e| {
-                            format!("Failed to write {} (non-universal copy): {}", non_universal_name, e)
+                            format!(
+                                "Failed to write {} (non-universal copy): {}",
+                                non_universal_name, e
+                            )
                         })?;
                     println!("Also created: {:?}", non_universal_path);
                 }
@@ -688,8 +792,7 @@ impl super::MinecraftLauncher {
 
                         // Re-download if missing or structurally invalid — a truncated
                         // jar left by a prior interrupted install must not be reused.
-                        if lib_path.exists()
-                            && super::downloader::existing_file_ok(&lib_path, None)
+                        if lib_path.exists() && super::downloader::existing_file_ok(&lib_path, None)
                         {
                             continue;
                         }
@@ -765,130 +868,15 @@ impl super::MinecraftLauncher {
 
     /// Find Java suitable for running Forge installer
     fn find_java_for_forge(&self, mc_version: &str) -> Result<String, String> {
-        // Parse MC version to determine Java requirement
-        let parts: Vec<&str> = mc_version.split('.').collect();
-        let required_java = if parts.len() >= 2 {
-            if let Ok(minor) = parts[1].parse::<u32>() {
-                match minor {
-                    21.. => 21,
-                    18..=20 => 17,
-                    17 => 16,
-                    _ => 8,
-                }
-            } else {
-                17
-            }
-        } else {
-            17
-        };
-
-        // First check bundled Java
-        let bundled_java = self
-            .game_dir
-            .join("runtime")
-            .join(format!("java-{}", required_java));
-        #[cfg(target_os = "windows")]
-        let bundled_exe = bundled_java.join("bin").join("java.exe");
-        #[cfg(not(target_os = "windows"))]
-        let bundled_exe = bundled_java.join("bin").join("java");
-
-        if bundled_exe.exists() {
-            return Ok(bundled_exe.to_string_lossy().to_string());
-        }
-
-        // Try to find Java in system paths
-        #[cfg(target_os = "windows")]
-        let java_paths: Vec<String> = match required_java {
-            21 => vec![
+        let required_java = Self::get_required_java_version(mc_version);
+        self.find_java_for_version(mc_version)
+            .map(|path| path.to_string_lossy().to_string())
+            .ok_or_else(|| {
                 format!(
-                    "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.5.11-hotspot\\bin\\java.exe"
-                ),
-                format!("C:\\Program Files\\Java\\jdk-21\\bin\\java.exe"),
-                format!("C:\\Program Files\\Microsoft\\jdk-21.0.5.11-hotspot\\bin\\java.exe"),
-            ],
-            17 => vec![
-                format!(
-                    "C:\\Program Files\\Eclipse Adoptium\\jdk-17.0.13.11-hotspot\\bin\\java.exe"
-                ),
-                format!("C:\\Program Files\\Java\\jdk-17\\bin\\java.exe"),
-                format!("C:\\Program Files\\Microsoft\\jdk-17.0.13.11-hotspot\\bin\\java.exe"),
-            ],
-            _ => vec![
-                format!("C:\\Program Files\\Eclipse Adoptium\\jdk-8u432-b06\\bin\\java.exe"),
-                format!("C:\\Program Files\\Java\\jre1.8.0_432\\bin\\java.exe"),
-                format!("C:\\Program Files\\Java\\jdk1.8.0_432\\bin\\java.exe"),
-            ],
-        };
-
-        #[cfg(target_os = "macos")]
-        let java_paths: Vec<String> = match required_java {
-            21 => vec![
-                "/opt/homebrew/opt/openjdk@21/bin/java".to_string(),
-                "/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin/java"
-                    .to_string(),
-                "/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home/bin/java".to_string(),
-            ],
-            17 => vec![
-                "/opt/homebrew/opt/openjdk@17/bin/java".to_string(),
-                "/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home/bin/java"
-                    .to_string(),
-                "/Library/Java/JavaVirtualMachines/zulu-17.jdk/Contents/Home/bin/java".to_string(),
-            ],
-            _ => vec![
-                "/opt/homebrew/opt/openjdk@8/bin/java".to_string(),
-                "/Library/Java/JavaVirtualMachines/temurin-8.jdk/Contents/Home/bin/java"
-                    .to_string(),
-                "/opt/homebrew/opt/openjdk/bin/java".to_string(),
-            ],
-        };
-
-        #[cfg(target_os = "linux")]
-        let java_paths: Vec<String> = match required_java {
-            21 => vec!["/usr/lib/jvm/java-21-openjdk/bin/java".to_string()],
-            17 => vec!["/usr/lib/jvm/java-17-openjdk/bin/java".to_string()],
-            _ => vec!["/usr/lib/jvm/java-8-openjdk/bin/java".to_string()],
-        };
-
-        for path in &java_paths {
-            if std::path::Path::new(path).exists() {
-                return Ok(path.clone());
-            }
-        }
-
-        // Fallback to system java
-        #[cfg(target_os = "windows")]
-        {
-            if let Ok(output) = std::process::Command::new("where").arg("java").output() {
-                if output.status.success() {
-                    let path = String::from_utf8_lossy(&output.stdout)
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    if !path.is_empty() && std::path::Path::new(&path).exists() {
-                        return Ok(path);
-                    }
-                }
-            }
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            if let Ok(output) = std::process::Command::new("which").arg("java").output() {
-                if output.status.success() {
-                    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !path.is_empty() {
-                        return Ok(path);
-                    }
-                }
-            }
-        }
-
-        Err(format!(
-            "Java {} not found. Please install Java {} for Forge.",
-            required_java, required_java
-        ))
+                    "Java {} is required for Forge on Minecraft {}.",
+                    required_java, mc_version
+                )
+            })
     }
 }
 

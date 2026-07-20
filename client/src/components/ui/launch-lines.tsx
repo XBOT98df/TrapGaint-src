@@ -191,7 +191,7 @@ export function LaunchLines({ trigger, progress = 0, onComplete, onStarReached, 
           <motion.div className="absolute bottom-0 right-[50%]" style={{ width: `max(0px, calc(${stageBottom * 50}% - 18px))`, height: '3px', background: `linear-gradient(to left, ${primaryColor} 0%, ${primaryColorTransparent} 100%)`, boxShadow: primaryGlow }} />
           <motion.div className="absolute bottom-0 left-[50%]" style={{ width: `max(0px, calc(${stageBottom * 50}% - 18px))`, height: '3px', background: `linear-gradient(to right, ${primaryColor} 0%, ${primaryColorTransparent} 100%)`, boxShadow: primaryGlow }} />
           
-          {stageBottom === 1 && (
+          {stageBottom >= 1 && (
             <>
               <div className="absolute" style={{ bottom: 0, left: 0, width: '18px', height: '18px', borderBottom: `3px solid ${primaryColor}`, borderLeft: `3px solid ${primaryColor}`, borderBottomLeftRadius: '18px', filter: `drop-shadow(0 0 10px ${primaryColor.replace('1)', '0.6)')})` }} />
               <div className="absolute" style={{ bottom: 0, right: 0, width: '18px', height: '18px', borderBottom: `3px solid ${primaryColor}`, borderRight: `3px solid ${primaryColor}`, borderBottomRightRadius: '18px', filter: `drop-shadow(0 0 10px ${primaryColor.replace('1)', '0.6)')})` }} />
@@ -201,7 +201,7 @@ export function LaunchLines({ trigger, progress = 0, onComplete, onStarReached, 
           <motion.div className="absolute left-0" style={{ bottom: '18px', width: '3px', height: `max(0px, calc(${stageVertical * 100}% - 36px))`, background: `linear-gradient(to top, ${primaryColor} 0%, ${primaryColorTransparent} 100%)`, boxShadow: primaryGlow }} />
           <motion.div className="absolute right-0" style={{ bottom: '18px', width: '3px', height: `max(0px, calc(${stageVertical * 100}% - 36px))`, background: `linear-gradient(to top, ${primaryColor} 0%, ${primaryColorTransparent} 100%)`, boxShadow: primaryGlow }} />
 
-          {stageVertical === 1 && (
+          {stageVertical >= 1 && (
             <>
               <div className="absolute" style={{ top: 0, left: 0, width: '18px', height: '18px', borderTop: `3px solid ${primaryColor}`, borderLeft: `3px solid ${primaryColor}`, borderTopLeftRadius: '18px', filter: `drop-shadow(0 0 10px ${primaryColor.replace('1)', '0.6)')})` }} />
               <div className="absolute" style={{ top: 0, right: 0, width: '18px', height: '18px', borderTop: `3px solid ${primaryColor}`, borderRight: `3px solid ${primaryColor}`, borderTopRightRadius: '18px', filter: `drop-shadow(0 0 10px ${primaryColor.replace('1)', '0.6)')})` }} />
