@@ -69,7 +69,15 @@ pub async fn download_file_with_client(
     // Get content length for pre-allocation
     let _content_length = response.content_length();
 
-    let tmp_path = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().to_string().replace("-", "").chars().take(8).collect::<String>()));
+    let tmp_path = path.with_extension(format!(
+        "tmp.{}",
+        uuid::Uuid::new_v4()
+            .to_string()
+            .replace("-", "")
+            .chars()
+            .take(8)
+            .collect::<String>()
+    ));
 
     // Use buffered writer for better I/O performance
     let file = match std::fs::File::create(&tmp_path) {
@@ -108,7 +116,10 @@ pub async fn download_file_with_client(
         let actual = format!("{:x}", hasher.finalize());
         if !actual.eq_ignore_ascii_case(expected) {
             let _ = std::fs::remove_file(&tmp_path);
-            return Err(format!("Hash mismatch! Expected {}, got {}", expected, actual));
+            return Err(format!(
+                "Hash mismatch! Expected {}, got {}",
+                expected, actual
+            ));
         }
     }
 
@@ -140,7 +151,14 @@ pub async fn download_with_retries(
 
     // Try primary URL first with minimal delay between retries
     for attempt in 0..max_retries {
-        match download_file_with_client(client, &task.url, &task.path, task.expected_sha1.as_deref()).await {
+        match download_file_with_client(
+            client,
+            &task.url,
+            &task.path,
+            task.expected_sha1.as_deref(),
+        )
+        .await
+        {
             Ok(_) => return Ok(()),
             Err(e) => {
                 if attempt < max_retries - 1 {
@@ -152,7 +170,14 @@ pub async fn download_with_retries(
                 } else {
                     // Try fallback URLs immediately without delay
                     for fallback_url in &task.fallback_urls {
-                        match download_file_with_client(client, fallback_url, &task.path, task.expected_sha1.as_deref()).await {
+                        match download_file_with_client(
+                            client,
+                            fallback_url,
+                            &task.path,
+                            task.expected_sha1.as_deref(),
+                        )
+                        .await
+                        {
                             Ok(_) => return Ok(()),
                             Err(fallback_err) => {
                                 // Log fallback failure but continue trying other fallbacks
@@ -407,18 +432,35 @@ where
 {
     let mut tasks = Vec::new();
 
+    // Full SHA1 of every existing asset on every launch costs seconds (hundreds of
+    // MB hashed serially, re-scanned by antivirus on Windows). Downloads are already
+    // SHA1-verified at write time by download_with_retries, so the per-launch check
+    // only needs to catch interrupted-download stubs — an exact size match from the
+    // asset index does that (stubs/truncations never land on the exact byte count).
+    // LAPETUS_STRICT_ASSET_VERIFY=1 restores full hashing (also used by repair).
+    let strict_asset_verify = std::env::var("LAPETUS_STRICT_ASSET_VERIFY")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
     for (_name, obj) in objects.iter() {
         if let Some(hash) = obj["hash"].as_str() {
             let prefix = &hash[..2];
             let asset_dir = objects_dir.join(prefix);
             let asset_path = asset_dir.join(hash);
 
-            // Only skip the download if the file already exists AND its SHA1 matches
-            // the expected hash. An interrupted download (common on Windows due to
-            // antivirus interference, network blips, or process kill) leaves a stub
-            // file that the launcher previously treated as "done", causing
-            // missing/corrupt textures on the home screen.
-            if asset_path.exists() && file_hash_matches(&asset_path, hash) {
+            let existing_ok = if !asset_path.exists() {
+                false
+            } else if strict_asset_verify {
+                file_hash_matches(&asset_path, hash)
+            } else if let Some(expected_size) = obj["size"].as_u64() {
+                std::fs::metadata(&asset_path)
+                    .map(|m| m.len() == expected_size && expected_size > 0)
+                    .unwrap_or(false)
+            } else {
+                // No size in the index: fall back to the full hash check.
+                file_hash_matches(&asset_path, hash)
+            };
+            if existing_ok {
                 continue;
             }
 
@@ -507,7 +549,10 @@ where
                 // Convert forward slashes to platform-specific path separators
                 let normalized_path = path.replace('/', std::path::MAIN_SEPARATOR_STR);
                 let lib_path = libraries_dir.join(&normalized_path);
-                let expected_sha1 = artifact.get("sha1").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let expected_sha1 = artifact
+                    .get("sha1")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 // Re-download when the on-disk jar fails hash/structure validation —
                 // a bare exists() check would reuse a truncated jar forever.
                 if !lib_path.exists() || !existing_file_ok(&lib_path, expected_sha1.as_deref()) {

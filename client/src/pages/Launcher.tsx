@@ -244,6 +244,21 @@ const getVersionImage = (versionId: string) => {
   return img121; // default
 };
 
+// TrapGaint Client mode is intentionally limited to the versions supported by
+// the current GUI agent. Keep this predicate shared by the category list,
+// installed-version list, and install/launch guards so stale local selections
+// cannot re-enable an unsupported legacy client.
+const isTrapGaintClientVersion = (versionId: string): boolean => {
+  const raw = String(versionId || "").split("-")[0];
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!match) return false;
+
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (major === 26) return minor === 1;
+  return major === 1 && minor >= 16 && minor <= 21;
+};
+
 // Get random wallpaper
 const getRandomWallpaper = (): string => {
   return WALLPAPERS[Math.floor(Math.random() * WALLPAPERS.length)];
@@ -319,7 +334,6 @@ const VERSION_CATEGORIES: VersionCategory[] = [
 
 type TabType = "home" | "versions" | "mods" | "servers" | "friends" | "news" | "store" | "hosting" | "partner";
 type LoaderType = "vanilla" | "forge" | "fabric" | "quilt" | "client" | "dragon" | "misc" | "modpacks" | "lapetus" | "bedrock";
-type DragonModSource = "github" | "local";
 
 const COUSTOM_CATEGORY_ID = "coustom";
 const COUSTOM_STORAGE_KEY = "trapgaint-coustom-library-v1";
@@ -1613,7 +1627,6 @@ export default function Launcher() {
     version: string;
     loader: LoaderType;
     skipInstallCheck: boolean;
-    dragonModSource?: DragonModSource;
   } | null>(null);
   const [launchProgress, setLaunchProgress] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -1920,7 +1933,7 @@ export default function Launcher() {
       case "fabric": cats = fabricCategories.length > 0 ? fabricCategories : categories; break;
       case "dragon": cats = dragonCategories.length > 0 ? dragonCategories : categories; break;
       case "quilt": cats = quiltCategories.length > 0 ? quiltCategories : categories; break;
-      case "client": cats = clientCategories.length > 0 ? clientCategories : categories; break;
+      case "client": cats = clientCategories; break;
       case "misc": cats = groupMiscSelectionsByVersion(customMiscSelections); break;
       default: cats = categories;
     }
@@ -2010,7 +2023,7 @@ export default function Launcher() {
       categoriesForLoader = quiltCategories.length > 0 ? quiltCategories : categories;
     } else if (loader === "client") {
       installedForLoader = clientVersions;
-      categoriesForLoader = clientCategories.length > 0 ? clientCategories : categories;
+      categoriesForLoader = clientCategories;
     } else if (loader === "lapetus") {
       installedForLoader = lapetusVersions;
       categoriesForLoader = categories;
@@ -3796,35 +3809,11 @@ export default function Launcher() {
       const releases = allVersions.filter((v: any) => v.type === "release");
       setClientVersionsData(releases);
 
-      // Client agent capability gate: the TrapGaint client agent only functions on
-      // versions it has obfuscation mappings for (trapgaint_assets/mappings/mappings.json
-      // covers 1.14.4 and 1.15 through 1.21.11), legacy-mapped 1.8.x, or unobfuscated
-      // 26.x+ runtimes. Offering anything else yields a client whose features silently
-      // no-op (e.g. 1.14.1: "no obfuscation mappings ... will NOT apply").
-      // 1.12/1.13 have legacy mappings in the agent but stay excluded (pre-existing decision).
-      const CLIENT_MAX_MAPPED: [number, number] = [21, 11]; // bump when mappings.json is regenerated
-      const isClientSupported = (id: string): boolean => {
-        const m = /^(\d+)\.(\d+)(?:\.(\d+))?$/.exec(String(id));
-        if (!m) return false;
-        const maj = parseInt(m[1], 10);
-        const min = parseInt(m[2], 10);
-        const pat = parseInt(m[3] || "0", 10);
-        if (maj >= 26) return true;      // unobfuscated modern runtime, no mappings needed
-        if (maj !== 1) return false;
-        if (min === 8) return true;      // legacy hardcoded mappings (1.8-1.8.9)
-        if (min === 14) return pat >= 4; // Mojang official mappings start at 1.14.4
-        if (min >= 15) {
-          return min < CLIENT_MAX_MAPPED[0]
-            || (min === CLIENT_MAX_MAPPED[0] && pat <= CLIENT_MAX_MAPPED[1]);
-        }
-        return false;                    // 1.9-1.13 unsupported/excluded
-      };
-
       const clientCats = VERSION_CATEGORIES
         .map(cat => ({
           ...cat,
           versions: releases
-            .filter((v: any) => String(v.id).startsWith(cat.id) && isClientSupported(String(v.id)))
+            .filter((v: any) => String(v.id).startsWith(cat.id) && isTrapGaintClientVersion(String(v.id)))
             .map((v: any) => v.id),
         }))
         .filter(cat => cat.versions.length > 0);
@@ -3832,7 +3821,7 @@ export default function Launcher() {
       setClientCategories(clientCats);
 
       const installed = await launcher.getInstalledVersions();
-      setClientVersions(installed);
+      setClientVersions(installed.filter(isTrapGaintClientVersion));
     } catch (error) {
       console.error("Failed to load Client versions:", error);
     }
@@ -4021,14 +4010,16 @@ export default function Launcher() {
     }
   };
 
-  const handleInstall = async (version?: string, dragonModSource?: DragonModSource) => {
+  const handleInstall = async (version?: string) => {
     const requestedVersion = version || selectedVersion;
     const versionToInstall = activeLoader === "dragon" && requestedVersion
       ? resolveDragonVersionId(requestedVersion, dragonVersions, dragonVersionsData)
       : requestedVersion;
-    const autoDragonModSource: DragonModSource = "github";
-    const effectiveDragonModSource: DragonModSource = dragonModSource || autoDragonModSource;
     if (!versionToInstall) return;
+    if (activeLoader === "client" && !isTrapGaintClientVersion(versionToInstall)) {
+      setGameLogs([`[ERROR] TrapGaint Client supports Minecraft 1.16 through 26.1 only.`]);
+      return;
+    }
     if (installInProgressRef.current) {
       console.log(`[Install] Skipping duplicate install request for ${versionToInstall}`);
       return;
@@ -4066,7 +4057,6 @@ export default function Launcher() {
         version: targetVersion,
         loader: queuedLoader,
         skipInstallCheck: true,
-        dragonModSource: queuedLoader === "dragon" ? effectiveDragonModSource : undefined,
       };
       setInstallProgress(100);
       setInstallStatus("Launching...");
@@ -4250,7 +4240,14 @@ export default function Launcher() {
 
         // Keep the exact installed version selected so Home button immediately flips to Launch
         setSelectedVersion(resolvedForgeId);
+        setInstallProgress(100);
+        setInstallStatus('Installation complete!');
+
+        // Force a render before the auto-launch state replaces the install state.
+        setInstalledForgeVersions([...mergedForgeVersions]);
         console.log('[Forge Install] Force updated selectedVersion to:', resolvedForgeId);
+
+        await new Promise(resolve => setTimeout(resolve, 200));
 
         // Auto-launch after installation
         queueAutoLaunch(resolvedForgeId);
@@ -4499,10 +4496,7 @@ export default function Launcher() {
 
         const installed = await launcher.getInstalledVersions();
         setInstalledVersions(installed);
-        const clientSupportedPrefixes = ["26.1", "1.21", "1.20", "1.19", "1.18", "1.17", "1.16", "1.14", "1.9", "1.8"];
-        const clientInstalled = installed.filter((id: string) =>
-          clientSupportedPrefixes.some(prefix => id.startsWith(prefix))
-        );
+        const clientInstalled = installed.filter(isTrapGaintClientVersion);
         setClientVersions(clientInstalled);
         setGameLogs(prev => [...prev, `[INFO] Client installation complete!`]);
 
@@ -4564,6 +4558,8 @@ export default function Launcher() {
       }
     } catch (error) {
       console.error("Installation failed:", error);
+      const message = error instanceof Error ? error.message : String(error);
+      setInstallStatus(`Installation failed: ${message}`);
       setGameLogs(prev => [...prev, `[ERROR] Installation failed: ${error}`]);
     } finally {
       setIsInstalling(false);
@@ -4589,7 +4585,7 @@ export default function Launcher() {
     void handleInstall(versionToInstall);
   }, [pendingMiscInstallVersionId, activeLoader, customMiscSelections, handleInstall]);
 
-  const handleLaunch = async (dragonModSource?: DragonModSource) => {
+  const handleLaunch = async () => {
     const launchOverride = launchOverrideRef.current;
     if (launchOverride) {
       launchOverrideRef.current = null;
@@ -4601,12 +4597,13 @@ export default function Launcher() {
       ? resolveDragonVersionId(requestedVersionToLaunch, dragonVersions, dragonVersionsData)
       : requestedVersionToLaunch;
     const skipInstallCheck = launchOverride?.skipInstallCheck === true;
-    const autoDragonModSource: DragonModSource = "github";
-    const requestedDragonModSource =
-      launchOverride?.dragonModSource || dragonModSource || autoDragonModSource;
-    const effectiveDragonModSource: DragonModSource = requestedDragonModSource;
 
     if (!versionToLaunch || !username) {
+      setIsAutoLaunchingAfterInstall(false);
+      return;
+    }
+    if (loaderToLaunch === "client" && !isTrapGaintClientVersion(versionToLaunch)) {
+      setGameLogs([`[ERROR] TrapGaint Client supports Minecraft 1.16 through 26.1 only.`]);
       setIsAutoLaunchingAfterInstall(false);
       return;
     }
@@ -4634,8 +4631,8 @@ export default function Launcher() {
           setQuiltVersions(installedQuilt);
         } else if (loaderToLaunch === "client") {
           const installedClient = await launcher.getInstalledVersions();
-          installedForLoader = installedClient;
-          setClientVersions(installedClient);
+          installedForLoader = installedClient.filter(isTrapGaintClientVersion);
+          setClientVersions(installedForLoader);
         } else if (loaderToLaunch === "dragon") {
           const installedDragon = await launcher.getInstalledDragonVersions();
           installedForLoader = installedDragon;
@@ -4660,20 +4657,10 @@ export default function Launcher() {
         console.log(`[Launch] Version ${versionToLaunch} not marked installed, triggering installation`);
         setGameLogs([`${getTimestamp()} Version not installed, starting installation...`]);
         setIsAutoLaunchingAfterInstall(false);
-        await handleInstall(versionToLaunch, effectiveDragonModSource);
+        await handleInstall(versionToLaunch);
         return;
       }
 
-      try {
-        const canLaunch = await launcher.quickVerify(versionToLaunch);
-        if (!canLaunch) {
-          console.log(`[Launch] Quick verify failed for ${versionToLaunch}, continuing to full verification`);
-          setGameLogs(prev => [...prev.slice(-50), `${getTimestamp()} Quick check incomplete, continuing launch verification...`]);
-        }
-      } catch (e) {
-        console.error('[Launch] Verification failed:', e);
-        setGameLogs(prev => [...prev.slice(-50), `${getTimestamp()} Quick check failed, continuing launch...`]);
-      }
     }
 
     // For Lapetus (Resonance), always check and install everything needed
@@ -4786,57 +4773,11 @@ export default function Launcher() {
         setGameLogs(prev => [...prev, `${getTimestamp()} ✓ All game files verified`]);
       }
 
-      // Auto-update check
-      // Check for mod updates
-      setGameLogs(prev => [...prev, `${getTimestamp()} Checking for updates...`]);
-
-      try {
-        const newVersion = await launcher.checkLapetusModUpdate();
-        if (newVersion && newVersion.has_update) {
-          setGameLogs(prev => [...prev, `${getTimestamp()} 🔄 New mod version available: ${newVersion.version}`]);
-          setIsInstalling(true);
-          setInstallProgress(0);
-          setInstallStatus("Updating Lapetus mod...");
-
-          await launcher.updateLapetusMod((progress, status) => {
-            setInstallProgress(progress * 100);
-            setInstallStatus(status);
-            setGameLogs(prev => {
-              const lastLog = prev[prev.length - 1] || '';
-              if (lastLog.includes('Downloading') && status.includes('Downloading')) {
-                return [...prev.slice(0, -1), `${getTimestamp()} ${status}`];
-              }
-              return [...prev.slice(-50), `${getTimestamp()} ${status}`];
-            });
-          });
-
-          setGameLogs(prev => [...prev, `${getTimestamp()} ✓ Mod updated to latest version!`]);
-          setIsInstalling(false);
-          setInstallProgress(0);
-        } else {
-          setGameLogs(prev => [...prev, `${getTimestamp()} ✓ Mod is up to date`]);
-        }
-      } catch (updateError: any) {
-        console.error('Mod update check failed:', updateError);
-        setGameLogs(prev => [...prev, `${getTimestamp()} ⚠️ Could not check for updates`]);
-        setIsInstalling(false);
-      }
-    }
-
-    if (effectiveDragonModSource === 'local' && versionToLaunch.startsWith('dragon-')) {
-      setGameLogs(prev => [...prev, `${getTimestamp()} Using local Dragon Client test jar...`]);
+      // The backend performs the throttled mod update check during launch.
+      // Avoid a second network round trip here.
     }
 
     setGameLogs(prev => [...prev, `${getTimestamp()} Launching game...`]);
-    
-    // Get loader logo for Dynamic Island
-    const loaderLogo = loaderToLaunch === 'vanilla' ? vanillaLogo :
-                       loaderToLaunch === 'forge' ? forgeLogo :
-                       loaderToLaunch === 'fabric' ? fabricLogo :
-                       loaderToLaunch === 'quilt' ? quiltLogo :
-                       loaderToLaunch === 'client' ? clientLogo :
-                       loaderToLaunch === 'dragon' ? starIcon :
-                       loaderToLaunch === 'lapetus' ? starIcon : vanillaLogo;
     
     // Launch the game without Dynamic Island notification
     console.log("Launching", versionToLaunch);
@@ -4987,7 +4928,7 @@ export default function Launcher() {
         if (filterLog(line) && line.trim()) {
           setGameLogs(prev => [...prev.slice(-200), formatLog(line)]);
         }
-      }, effectiveDragonModSource, cursorImageBase64, pointerImageBase64, activeLoader);
+      }, cursorImageBase64, pointerImageBase64, activeLoader);
 
       // Clear progress interval when launch completes
       clearInterval(progressInterval);
@@ -7138,7 +7079,7 @@ export default function Launcher() {
     { id: "versions" as const, icon: versionIcon, label: "Versions", isSvg: true },
     { id: "servers" as const, icon: nametagIcon, label: "Misc Store", isSvg: true },
     { id: "news" as const, icon: newsIcon, label: "Skins", isSvg: true },
-    { id: "partner" as const, icon: "/patner.png", label: "Partner", isSvg: false },
+    { id: "partner" as const, icon: "/patner.png", label: "Nametags", isSvg: false },
   ], []);
 
   const triggerLaunchButtonFill = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {

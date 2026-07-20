@@ -66,6 +66,15 @@
   font-style: normal;
 }
 
+/* ClashDisplay Variable font */
+@font-face {
+  font-family: 'ClashDisplay';
+  src: url('/fonts/ClashDisplay-Variable.ttf') format('truetype-variations'),
+       url('/fonts/ClashDisplay-Variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {

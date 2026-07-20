@@ -33,6 +33,8 @@ MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 OVERWRITE = os.environ.get("OVERWRITE") == "1"
 
 REQUIRED_CLASSES = {
+    "net/minecraft/client/gui/components/BossHealthOverlay",
+    "net/minecraft/world/scores/Objective",
     "com/mojang/blaze3d/platform/GlStateManager",
     "com/mojang/blaze3d/platform/NativeImage",
     "com/mojang/blaze3d/systems/RenderSystem",
@@ -67,6 +69,21 @@ REQUIRED_CLASSES = {
     "net/minecraft/server/packs/resources/MultiPackResourceManager",
     "net/minecraft/server/packs/resources/Resource",
     "net/minecraft/server/packs/resources/ResourceManager",
+    # --- HUD mods (Lunar-style) data sources ---
+    "net/minecraft/client/Options",
+    "net/minecraft/client/OptionInstance",
+    "net/minecraft/client/Camera",
+    "net/minecraft/client/multiplayer/ClientLevel",
+    "net/minecraft/client/multiplayer/ClientPacketListener",
+    "net/minecraft/client/multiplayer/PlayerInfo",
+    "net/minecraft/client/multiplayer/ServerData",
+    "net/minecraft/client/player/LocalPlayer",
+    "net/minecraft/world/entity/Entity",
+    "net/minecraft/world/entity/LivingEntity",
+    "net/minecraft/world/effect/MobEffectInstance",
+    "net/minecraft/world/item/ItemStack",
+    "net/minecraft/world/level/Level",
+    "net/minecraft/world/phys/Vec3",
 }
 
 REQUIRED_METHODS = {
@@ -81,7 +98,11 @@ REQUIRED_METHODS = {
     "net/minecraft/client/MouseHandler": {"onButton", "onMove", "onScroll", "setup"},
     "com/mojang/blaze3d/platform/Window": {"getGuiScaledHeight", "getGuiScaledWidth"},
     "net/minecraft/client/gui/Font": {"draw", "drawInBatch", "drawShadow", "width"},
-    "net/minecraft/client/gui/Gui": {"render", "renderCrosshair", "renderHotbar"},
+    "net/minecraft/client/gui/Gui": {"render", "renderCrosshair", "renderHotbar",
+                                     "renderPlayerHealth", "renderFood", "renderExperienceBar",
+                                     "renderBossOverlay", "displayScoreboardSidebar",
+                                     "renderItemHotbar", "renderHotbarAndDecorations"},
+    "net/minecraft/client/gui/components/BossHealthOverlay": {"render"},
     "net/minecraft/client/gui/GuiComponent": {"blit", "drawCenteredString", "drawString", "fill"},
     "net/minecraft/client/gui/GuiGraphics": {"blit", "drawCenteredString", "drawString", "fill",
                                              "guiHeight", "guiWidth", "nextStratum", "pose"},
@@ -97,17 +118,37 @@ REQUIRED_METHODS = {
     "net/minecraft/client/renderer/texture/TextureManager": {"bind", "bindTexture", "getTexture", "register"},
     "net/minecraft/resources/ResourceLocation": {"getNamespace", "getPath", "parse", "tryParse", "withPath"},
     "net/minecraft/server/packs/resources/Resource": {"open", "source"},
+    # --- HUD mods (Lunar-style) data sources ---
+    "net/minecraft/client/Camera": {"getPosition"},
+    "net/minecraft/client/OptionInstance": {"get", "set"},
+    "net/minecraft/client/multiplayer/ClientPacketListener": {"getPlayerInfo"},
+    "net/minecraft/client/multiplayer/PlayerInfo": {"getLatency"},
+    "net/minecraft/client/player/LocalPlayer": {"getX", "getY", "getZ", "getYRot", "getXRot"},
+    "net/minecraft/world/entity/Entity": {"getX", "getY", "getZ", "getYRot", "getXRot", "position"},
+    "net/minecraft/world/entity/LivingEntity": {"getArmorSlots", "getActiveEffects"},
+    "net/minecraft/world/effect/MobEffectInstance": {"getDuration", "getAmplifier", "getEffect"},
+    "net/minecraft/world/item/ItemStack": {"getDamageValue", "getMaxDamage", "isEmpty", "getItem"},
+    "net/minecraft/world/level/Level": {"getDayTime", "getGameTime"},
+    "net/minecraft/client/renderer/GameRenderer": {"getFov"},
 }
 
 REQUIRED_FIELDS = {
     "com/mojang/blaze3d/platform/NativeImage": {"height", "width"},
-    "net/minecraft/client/Minecraft": {"font", "fontFilterFishy", "window"},
+    "net/minecraft/client/Minecraft": {"font", "fontFilterFishy", "window",
+                                       # HUD mods data sources
+                                       "player", "level", "options", "fps",
+                                       "gameRenderer", "hitResult", "crosshairPickEntity"},
     "net/minecraft/client/MouseHandler": {"mouseGrabbed", "xpos", "ypos"},
     "net/minecraft/client/gui/Font": {"lineHeight"},
     "net/minecraft/client/gui/GuiGraphics": {"pose"},
     "net/minecraft/client/gui/components/LogoRenderer": {"keepLogoThroughFade"},
     "net/minecraft/client/gui/screens/Screen": {"font", "height", "width", "minecraft"},
     "net/minecraft/client/gui/screens/TitleScreen": {"splash"},
+    # --- HUD mods (Lunar-style) data sources ---
+    "net/minecraft/client/Options": {"gamma", "fov"},
+    "net/minecraft/client/OptionInstance": {"value"},
+    "net/minecraft/world/entity/Entity": {"position", "yRot", "xRot"},
+    "net/minecraft/world/phys/Vec3": {"x", "y", "z"},
 }
 
 # Descriptor preference for the handful of methods whose obf names diverge across

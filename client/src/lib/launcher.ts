@@ -164,7 +164,6 @@ export const launcherApi = {
     uuid?: string,
     accessToken?: string,
     onLog?: (line: string) => void,
-    dragonModSource: 'github' | 'local' = 'github',
     cursorImageBase64?: string,
     pointerImageBase64?: string,
     loaderType?: string
@@ -177,6 +176,14 @@ export const launcherApi = {
 
       // Get oder_id from localStorage for friends system
       const oderId = localStorage.getItem('lapetus_oder_id') || '';
+
+      // Selected nametag icon (Nametags page). Stored as "nametag-<id>";
+      // the agent expects the bare icon id.
+      let nametagId: string | null = null;
+      try {
+        const stored = localStorage.getItem('trapgaint_nametag_id');
+        if (stored) nametagId = stored.replace(/^nametag-/, '');
+      } catch (e) {}
 
       // Get tier from storage - only for Lapetus/Resonance versions
       // Modpacks don't use tiers
@@ -198,7 +205,7 @@ export const launcherApi = {
       }
 
       try {
-        await invoke('launch_game', { versionId, username, uuid, accessToken, oderId, tier, dragonModSource, cursorImageBase64, pointerImageBase64, loaderType });
+        await invoke('launch_game', { versionId, username, uuid, accessToken, oderId, tier, cursorImageBase64, pointerImageBase64, nametagId, loaderType });
       } finally {
         // Don't unlisten immediately - keep listening for logs while game runs
         // The listener will be cleaned up when the component unmounts

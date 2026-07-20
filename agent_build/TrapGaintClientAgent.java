@@ -10,6 +10,7 @@ import net.bytebuddy.implementation.Implementation;
 import net.bytebuddy.jar.asm.ClassVisitor;
 import net.bytebuddy.jar.asm.MethodVisitor;
 import net.bytebuddy.jar.asm.Opcodes;
+import net.bytebuddy.matcher.ElementMatcher;
 import net.bytebuddy.matcher.ElementMatchers;
 import net.bytebuddy.pool.TypePool;
 
@@ -30,16 +31,17 @@ public class TrapGaintClientAgent {
         // Fabric intermediary
         "net.minecraft.client.gui.screen.TitleScreen",
         "net.minecraft.client.gui.screen.MainMenuScreen",
+        "net.minecraft.client.gui.GuiMainMenu",
         // Intermediary class names (various MC versions)
-        "net.minecraft.class_437",
         "net.minecraft.class_442",
         // Obfuscated names (1.8 - 1.20+)
         "doy", "fow", "fol", "bxf", "blp", "enb", "fnn", "fqq", "frw",
         "ave", "avn", "axd", "bcx", "bdl", "bef", "bgx", "bhf",
-        // 1.8.x obfuscated
-        "amu", "ane", "anf",
-        // 1.9-1.12 obfuscated
-        "bcf", "bib", "bjb", "bnk", "bnn",
+        // 1.8.x-1.12 obfuscated (the launcher supplies the version so the
+        // resolver below can disambiguate names that Mojang reused)
+        "bxq", "bxp", "ayb", "aya", "bfi", "bff", "bfg", "bga",
+        "bht", "bhv", "blp", "blr",
+        "amu", "ane", "anf", "bcf", "bib", "bjb", "bnk", "bnn",
         // 1.13-1.16 obfuscated
         "dnk", "dnr", "dnh", "dtg", "dth",
         // 1.17+ obfuscated
@@ -64,6 +66,7 @@ public class TrapGaintClientAgent {
     private static final Set<String> LOADING_OVERLAY_CLASSES = new HashSet<>(Arrays.asList(
         "net.minecraft.client.gui.screens.LoadingOverlay",
         "net.minecraft.client.gui.screen.SplashOverlay",
+        "net.minecraft.client.gui.ResourceLoadProgressGui",
         "net.minecraft.class_425",
         "net.minecraft.class_3363"
     ));
@@ -78,7 +81,7 @@ public class TrapGaintClientAgent {
     // Distinguishes "deobfuscated runtime, identity-mapped" from "obfuscated
     // runtime with no mappings" (which silently does nothing).
     private static boolean mappingsLoaded = false;
-    private static int mcVersionNum = 0; // 1.21.2 → 12102, 1.8.9 → 10809
+    static int mcVersionNum = 0; // 1.21.2 → 12102, 1.8.9 → 10809
 
     // Fabric intermediary → Mojang official name aliases
     private static final String[][] FABRIC_ALIASES = {
@@ -172,6 +175,43 @@ public class TrapGaintClientAgent {
         return loadedName.equals(obf) || loadedName.replace('/', '.').equals(obf.replace('/', '.'));
     }
 
+    private static boolean isScreenInternalName(String internalName) {
+        if (internalName == null) return false;
+        return isNamedClass(internalName, "net/minecraft/client/gui/screens/Screen")
+            || isNamedClass(internalName, "net/minecraft/client/gui/screen/Screen")
+            || isNamedClass(internalName, "net/minecraft/client/gui/GuiScreen")
+            // Fabric intermediary names used by the runtime jars.
+            || internalName.equals("net/minecraft/class_437")
+            || internalName.equals("net/minecraft/client/gui/screen/Screen")
+            || internalName.equals("net/minecraft/client/gui/screens/Screen");
+    }
+
+    private static boolean isMinecraftClientClassName(String className) {
+        if (className == null) return false;
+        return isNamedClass(className, "net/minecraft/client/Minecraft")
+            || className.equals("net/minecraft/class_310")
+            || className.equals("net/minecraft/client/Minecraft");
+    }
+
+    public static boolean isTitleScreenObject(Object screen) {
+        try {
+            Class<?> type = screen == null ? null : screen.getClass();
+            while (type != null) {
+                if (isTitleScreenClassName(type.getName().replace('.', '/'))) {
+                    return true;
+                }
+                type = type.getSuperclass();
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
+    /** Keep the title-screen guard in sync with Minecraft.setScreen(), not just render(). */
+    public static void updateTitleScreenState(Object screen) {
+        System.setProperty("trapgaint.client.inTitleScreen",
+            Boolean.toString(isTitleScreenObject(screen)));
+    }
+
     static int parseVersionNum(String ver) {
         if (ver == null || ver.isEmpty()) return 0;
         // Strip snapshot prefix like "26w01a" → treat as high number
@@ -185,6 +225,50 @@ public class TrapGaintClientAgent {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    /**
+     * Exact title-screen classes for the old obfuscated client jars. These names
+     * are not safe to treat as global candidates because Mojang reuses short
+     * names for unrelated classes between versions.
+     */
+    private static boolean isLegacyTitleClass(String className) {
+        if (className == null || mcVersionNum >= 11400) return false;
+        String normalized = className.replace('.', '/');
+        if (mcVersionNum == 10800) return normalized.equals("bxq");
+        if (mcVersionNum == 10801) return normalized.equals("bxp");
+        if (mcVersionNum >= 10802 && mcVersionNum <= 10803) return normalized.equals("ayb");
+        if (mcVersionNum >= 10804 && mcVersionNum <= 10899) return normalized.equals("aya");
+        if (mcVersionNum == 10900) return normalized.equals("bfi");
+        if (mcVersionNum >= 10901 && mcVersionNum <= 10902) return normalized.equals("bff");
+        if (mcVersionNum >= 10903 && mcVersionNum <= 10999) return normalized.equals("bfg");
+        if (mcVersionNum >= 11000 && mcVersionNum <= 11099) return normalized.equals("bga");
+        if (mcVersionNum == 11100) return normalized.equals("bht");
+        if (mcVersionNum >= 11101 && mcVersionNum <= 11199) return normalized.equals("bhv");
+        if (mcVersionNum == 11200) return normalized.equals("blp");
+        if (mcVersionNum >= 11201 && mcVersionNum <= 11299) return normalized.equals("blr");
+        return false;
+    }
+
+    private static boolean isTitleScreenClassName(String className) {
+        if (className == null) return false;
+        return className.endsWith("TitleScreen")
+            || className.endsWith("MainMenuScreen")
+            || className.endsWith("GuiMainMenu")
+            || isNamedClass(className.replace('.', '/'),
+                "net/minecraft/client/gui/screens/TitleScreen")
+            || isLegacyTitleClass(className)
+            || (!mappingsLoaded && TITLE_SCREEN_CLASSES.contains(className));
+    }
+
+    private static boolean isLoadingOverlayClassName(String className) {
+        if (className == null) return false;
+        return LOADING_OVERLAY_CLASSES.contains(className)
+            || className.contains("SplashOverlay")
+            || className.contains("LoadingOverlay")
+            || className.endsWith("ResourceLoadProgressGui")
+            || isNamedClass(className.replace('.', '/'),
+                "net/minecraft/client/gui/screens/LoadingOverlay");
     }
 
     private static void loadMappings(String version) {
@@ -462,16 +546,10 @@ public class TrapGaintClientAgent {
             for (int i = 0; i < 6; i++) {
                 String name = "panorama_" + i + ".png";
                 String resPath = "trapgaint_assets/panorama/" + name;
-                java.io.InputStream is = ClassLoader.getSystemResourceAsStream(resPath);
-                if (is != null) {
-                    java.io.File outFile = new java.io.File(tmpDir, name);
-                    byte[] data = readAllBytesCompat(is);
-                    is.close();
-                    java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile);
-                    fos.write(data);
-                    fos.close();
-                    debugLog("[TrapGaint] Extracted " + name + " (" + data.length + " bytes) to " + outFile.getAbsolutePath());
-                } else {
+                java.io.File outFile = new java.io.File(tmpDir, name);
+                if (copyBundledResourceIfChanged(resPath, outFile)) {
+                    debugLog("[TrapGaint] Refreshed " + name + " at " + outFile.getAbsolutePath());
+                } else if (!outFile.isFile()) {
                     debugLog("[TrapGaint] Panorama resource not found: " + resPath);
                 }
             }
@@ -486,18 +564,15 @@ public class TrapGaintClientAgent {
             java.io.File iconDir = new java.io.File(System.getProperty("java.io.tmpdir"), "trapgaint_icons");
             iconDir.mkdirs();
             String[] iconNames = {"armour-hud", "co-ordinate", "cps", "keystroke", "ping", "portion", "new-dragon", "capsule", "font-ascii", "font-accented", "font-nonlatin"};
+            boolean dragonChanged = false;
             for (String iconName : iconNames) {
                 String resPath = "trapgaint_assets/icons/" + iconName + ".png";
-                java.io.InputStream is = ClassLoader.getSystemResourceAsStream(resPath);
-                if (is != null) {
-                    java.io.File outFile = new java.io.File(iconDir, iconName + ".png");
-                    byte[] data = readAllBytesCompat(is);
-                    is.close();
-                    java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile);
-                    fos.write(data);
-                    fos.close();
-                    debugLog("[TrapGaint] Extracted icon " + iconName + " (" + data.length + " bytes)");
-                } else {
+                java.io.File outFile = new java.io.File(iconDir, iconName + ".png");
+                boolean changed = copyBundledResourceIfChanged(resPath, outFile);
+                if ("new-dragon".equals(iconName)) dragonChanged = changed;
+                if (changed) {
+                    debugLog("[TrapGaint] Refreshed icon " + iconName);
+                } else if (!outFile.isFile()) {
                     debugLog("[TrapGaint] Icon resource not found: " + resPath);
                 }
             }
@@ -506,9 +581,11 @@ public class TrapGaintClientAgent {
             // TitleScreen.render (no LogoRenderer class to suppress). GL samples
             // normalized UVs, so a 16x16 all-transparent image works for any blit size.
             java.io.File transparent = new java.io.File(iconDir, "transparent.png");
-            java.awt.image.BufferedImage blank =
-                new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
-            javax.imageio.ImageIO.write(blank, "png", transparent);
+            if (!transparent.isFile()) {
+                java.awt.image.BufferedImage blank =
+                    new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                javax.imageio.ImageIO.write(blank, "png", transparent);
+            }
 
             // Repack the dragon into the vanilla Mojang-logo split-atlas layout.
             // The loading screen blits mojangstudios.png as TWO tiles: the texture's
@@ -517,7 +594,11 @@ public class TrapGaintClientAgent {
             // A flat image gets its own halves spread apart (the gap you'd otherwise
             // see), so we pre-slice: LEFT half of the dragon -> texture top region,
             // RIGHT half -> texture bottom region, so it reassembles whole in-game.
-            buildMojangLogo(iconDir);
+            java.io.File mojangLogo = new java.io.File(iconDir, "mojang-logo.png");
+            java.io.File menuDragon = new java.io.File(iconDir, "menu-dragon.png");
+            if (dragonChanged || !mojangLogo.isFile() || !menuDragon.isFile()) {
+                buildMojangLogo(iconDir);
+            }
 
             // Pre-scale the dragon for the Right Shift menu. The hub draws it at 70x70
             // in the 960-wide virtual space (~150-280 physical px), and DynamicTexture
@@ -526,7 +607,7 @@ public class TrapGaintClientAgent {
             // size (4K), so the remaining downscale is mild.
             try {
                 java.io.File dragonSrc = new java.io.File(iconDir, "new-dragon.png");
-                if (dragonSrc.isFile()) {
+                if (dragonChanged && dragonSrc.isFile()) {
                     java.awt.image.BufferedImage full = javax.imageio.ImageIO.read(dragonSrc);
                     if (full != null) {
                         java.awt.image.BufferedImage menuLogo = highQualityScale(full, 280, 280);
@@ -551,6 +632,12 @@ public class TrapGaintClientAgent {
             @Override
             public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                                     ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+                // This visitor is a troubleshooting aid, not a runtime feature.
+                // Running it unconditionally walks and logs hundreds of members on
+                // every launch (and can make the debug log grow by megabytes).
+                if (!discoveryEnabled()) {
+                    return null;
+                }
                 if (className != null && (isNamedClass(className, "net/minecraft/resources/Identifier")
                         || isNamedClass(className, "net/minecraft/resources/ResourceLocation")
                         || isNamedClass(className, "net/minecraft/client/Minecraft")
@@ -591,12 +678,87 @@ public class TrapGaintClientAgent {
             }
         });
 
+        // Track the active screen at the durable Minecraft.setScreen(Screen) boundary.
+        // Keyboard callbacks run between render calls, so render-only state can otherwise
+        // briefly report that the title screen is inactive and allow the menu to open there.
+        inst.addTransformer(new ClassFileTransformer() {
+            @Override
+            public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
+                                    ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+                try {
+                    if (!isMinecraftClientClassName(className)) return null;
+                    byte[] patched = classfileBuffer.clone();
+                    int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
+                    if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
+                    net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(patched);
+                    // Entry-only injection does not alter control flow. Preserve the game's
+                    // existing frames (especially Screen-typed locals) and only update max stack.
+                    net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(
+                        cr, net.bytebuddy.jar.asm.ClassWriter.COMPUTE_MAXS);
+                    final boolean[] transformed = {false};
+                    net.bytebuddy.jar.asm.ClassVisitor cv =
+                        new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
+                            @Override
+                            public MethodVisitor visitMethod(int access, String name, String desc,
+                                                             String sig, String[] exc) {
+                                MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
+                                net.bytebuddy.jar.asm.Type[] args =
+                                    net.bytebuddy.jar.asm.Type.getArgumentTypes(desc);
+                                boolean screenSetter = (access & Opcodes.ACC_STATIC) == 0
+                                    && !name.startsWith("<")
+                                    && net.bytebuddy.jar.asm.Type.getReturnType(desc).getSort()
+                                        == net.bytebuddy.jar.asm.Type.VOID
+                                    && args.length == 1
+                                    && args[0].getSort() == net.bytebuddy.jar.asm.Type.OBJECT
+                                    && isScreenInternalName(args[0].getInternalName());
+                                if (!screenSetter) return mv;
+
+                                transformed[0] = true;
+                                debugLog("[TrapGaint] Hooking Minecraft screen setter: "
+                                    + name + desc);
+                                return new MethodVisitor(Opcodes.ASM9, mv) {
+                                    @Override
+                                    public void visitCode() {
+                                        super.visitCode();
+                                        super.visitVarInsn(Opcodes.ALOAD, 1);
+                                        super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                            "org/trapgaint/client/agent/TrapGaintClientAgent",
+                                            "updateTitleScreenState", "(Ljava/lang/Object;)V", false);
+                                    }
+                                };
+                            }
+                        };
+                    cr.accept(cv, 0);
+                    if (transformed[0]) {
+                        byte[] result = cw.toByteArray();
+                        if (originalMajor > 65) {
+                            result[6] = (byte)((originalMajor >> 8) & 0xFF);
+                            result[7] = (byte)(originalMajor & 0xFF);
+                        }
+                        return result;
+                    }
+                } catch (Throwable e) {
+                    debugLog("[TrapGaint] Minecraft screen-state transform FAILED: " + e);
+                }
+                return null;
+            }
+        });
+
         new AgentBuilder.Default()
             .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
             .with(AgentBuilder.InitializationStrategy.NoOp.INSTANCE)
             .with(AgentBuilder.TypeStrategy.Default.REDEFINE)
             .disableClassFormatChanges()
-            .type(ElementMatchers.any())
+            // The visitor below only edits title and loading screens. Matching
+            // every JVM class made Byte Buddy run a no-op transformation pipeline
+            // across Minecraft, its loaders, and every library during startup.
+            .type(new ElementMatcher<TypeDescription>() {
+                @Override
+                public boolean matches(TypeDescription type) {
+                    String name = type.getName();
+                    return isTitleScreenClassName(name) || isLoadingOverlayClassName(name);
+                }
+            })
             .transform((builder, typeDescription, classLoader, module, protectionDomain) -> {
                 String className = typeDescription.getName();
                 // The bare obfuscated names in TITLE_SCREEN_CLASSES ("amu", "doy", ...)
@@ -605,12 +767,7 @@ public class TrapGaintClientAgent {
                 // world creation — gutting it NPE'd world load). Only consult them when
                 // no mappings are loaded (pre-1.14 era); with mappings, isNamedClass
                 // resolves the current version's TitleScreen exactly.
-                final boolean isTitleScreen =
-                       className.endsWith("TitleScreen")
-                    || className.endsWith("MainMenuScreen")
-                    || className.endsWith("GuiMainMenu")
-                    || isNamedClass(className.replace('.', '/'), "net/minecraft/client/gui/screens/TitleScreen")
-                    || (!mappingsLoaded && TITLE_SCREEN_CLASSES.contains(className));
+                final boolean isTitleScreen = isTitleScreenClassName(className);
 
                 if (isTitleScreen) {
                     debugLog("[TrapGaint] TitleScreen logo/splash suppression transform: " + className);
@@ -637,7 +794,9 @@ public class TrapGaintClientAgent {
                                             public void visitLdcInsn(Object value) {
                                                 if (value instanceof String) {
                                                     String s = (String) value;
-                                                    if ("title.credits".equals(s) || "menu.modded".equals(s)) {
+                                                    if (isMojangCopyright(s)
+                                                            || "title.credits".equals(s)
+                                                            || "menu.modded".equals(s)) {
                                                         super.visitLdcInsn("");
                                                         return;
                                                     }
@@ -648,8 +807,40 @@ public class TrapGaintClientAgent {
                                     }
 
                                     return new MethodVisitor(Opcodes.ASM9, mv) {
+                                        private final boolean isLegacyRender =
+                                            isLegacyTitleClass(selfInternal)
+                                            && name.equals("a")
+                                            && descriptor.equals("(IIF)V");
+
                                         @Override
                                         public void visitMethodInsn(int opcode, String owner, String n, String d, boolean isItf) {
+                                            // 1.8-1.9 draw the vanilla logo inline in TitleScreen.render
+                                            // as an instance six-int blit. Remove only that self-call;
+                                            // panorama rendering uses different descriptors and remains intact.
+                                            if (isLegacyRender
+                                                    && opcode != Opcodes.INVOKESTATIC
+                                                    && owner.equals(selfInternal)
+                                                    && n.equals("b")
+                                                    && d.equals("(IIIIII)V")) {
+                                                debugLog("[TrapGaint] Suppressing legacy title logo blit: "
+                                                    + owner + "." + n + d);
+                                                popArgs(d);
+                                                super.visitInsn(Opcodes.POP); // receiver
+                                                return;
+                                            }
+                                            // The legacy title screen also draws its version, copyright,
+                                            // and splash text through self-owned raw-String helpers.
+                                            if (isLegacyRender
+                                                    && owner.equals(selfInternal)
+                                                    && d.endsWith("Ljava/lang/String;III)V")) {
+                                                debugLog("[TrapGaint] Suppressing legacy title text draw: "
+                                                    + owner + "." + n + d);
+                                                popArgs(d);
+                                                if (opcode != Opcodes.INVOKESTATIC) {
+                                                    super.visitInsn(Opcodes.POP);
+                                                }
+                                                return;
+                                            }
                                             // Suppress LogoDrawer.draw / logo rendering calls
                                             if (isLogoDrawCall(owner, n, d)) {
                                                 debugLog("[TrapGaint] Suppressing logo call: " + owner + "." + n + d);
@@ -731,10 +922,7 @@ public class TrapGaintClientAgent {
                     });
                 }
 
-                final boolean isSplashOverlay = LOADING_OVERLAY_CLASSES.contains(className)
-                    || className.contains("SplashOverlay")
-                    || className.contains("LoadingOverlay")
-                    || isNamedClass(className.replace('.', '/'), "net/minecraft/client/gui/screens/LoadingOverlay");
+                final boolean isSplashOverlay = isLoadingOverlayClassName(className);
 
                 if (isSplashOverlay) {
                     debugLog("[TrapGaint] Transforming LoadingOverlay: " + className);
@@ -763,9 +951,13 @@ public class TrapGaintClientAgent {
                                     // original instructions AND their StackMapTable frames are
                                     // dropped (this visitor preserves frames, so we must not
                                     // leave stale ones). maxLocals must still cover the params.
+                                    boolean isLegacyProgress = mcVersionNum >= 11400
+                                            && mcVersionNum < 11600
+                                            && descriptor.equals("(IIIIFF)V");
                                     if ((access & Opcodes.ACC_STATIC) == 0
-                                            && descriptor.startsWith("(L")
-                                            && descriptor.endsWith(";IIIIF)V")) {
+                                            && ((descriptor.startsWith("(L")
+                                                    && descriptor.endsWith(";IIIIF)V"))
+                                                || isLegacyProgress)) {
                                         debugLog("[TrapGaint] Suppressing LoadingOverlay progress bar: " + name + descriptor);
                                         net.bytebuddy.jar.asm.Type[] pt =
                                             net.bytebuddy.jar.asm.Type.getArgumentTypes(descriptor);
@@ -842,9 +1034,28 @@ public class TrapGaintClientAgent {
                                         @Override
                                         public void visitMethodInsn(int opcode, String owner, String n, String d, boolean isItf) {
                                             flush();
+                                            // 1.14-1.15 draw the Mojang Studios logo inline via
+                                            // LoadingOverlay.blit(int,int,int,int,int,int).
+                                            if (mcVersionNum >= 11400 && mcVersionNum < 11600
+                                                    && opcode != Opcodes.INVOKESTATIC
+                                                    && d.equals("(IIIIII)V")
+                                                    && (n.equals("blit") || n.equals("a") || n.equals("b"))) {
+                                                debugLog("[TrapGaint] Suppressing legacy LoadingOverlay logo blit: "
+                                                    + owner + "." + n + d);
+                                                popArgs(d);
+                                                super.visitInsn(Opcodes.POP); // receiver
+                                                return;
+                                            }
                                             // The Mojang loading-screen logo is swapped to new-dragon.png via the
                                             // version-agnostic resource-manager hook (tryFontOverride), not here.
                                             super.visitMethodInsn(opcode, owner, n, d, isItf);
+                                        }
+
+                                        private void popArgs(String desc) {
+                                            int argSlots = countArgSlots(desc);
+                                            for (int i = 0; i < argSlots; i++) {
+                                                super.visitInsn(Opcodes.POP);
+                                            }
                                         }
                                         @Override public void visitInvokeDynamicInsn(String n, String d, net.bytebuddy.jar.asm.Handle bsm, Object... bsmArgs) { flush(); super.visitInvokeDynamicInsn(n, d, bsm, bsmArgs); }
                                         @Override public void visitJumpInsn(int opcode, net.bytebuddy.jar.asm.Label label) { flush(); super.visitJumpInsn(opcode, label); }
@@ -1192,7 +1403,25 @@ public class TrapGaintClientAgent {
                                             super.visitVarInsn(Opcodes.ILOAD, actionIdx);
                                             super.visitInsn(Opcodes.ICONST_1);
                                             super.visitJumpInsn(Opcodes.IF_ICMPNE, maybeBlock);
-                                            // Escape pressed while open: close menu
+                                            // Escape pressed while open: in the HUD editor, go back
+                                            // to the mods panel (positions auto-save on exit; cursor
+                                            // stays visible). Anywhere else: close the menu.
+                                            net.bytebuddy.jar.asm.Label escClose = new net.bytebuddy.jar.asm.Label();
+                                            super.visitLdcInsn("trapgaint.modmenu");
+                                            super.visitLdcInsn("false");
+                                            super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "getProperty",
+                                                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+                                            super.visitLdcInsn("hudedit");
+                                            super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/String", "equals",
+                                                "(Ljava/lang/Object;)Z", false);
+                                            super.visitJumpInsn(Opcodes.IFEQ, escClose);
+                                            super.visitLdcInsn("trapgaint.modmenu");
+                                            super.visitLdcInsn("mods");
+                                            super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "setProperty",
+                                                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+                                            super.visitInsn(Opcodes.POP);
+                                            super.visitInsn(Opcodes.RETURN); // consume Escape, stay in overlay
+                                            super.visitLabel(escClose);
                                             super.visitLdcInsn("trapgaint.modmenu");
                                             super.visitLdcInsn("false");
                                             super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "setProperty",
@@ -1242,6 +1471,7 @@ public class TrapGaintClientAgent {
             public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                                     ProtectionDomain protectionDomain, byte[] classfileBuffer) {
                 try {
+                    if (!discoveryEnabled()) return null;
                     if (className != null && className.contains("GuiGraphicsExtractor")) {
                         debugLog("[TrapGaint] === GuiGraphicsExtractor dump: " + className + " ===");
                         byte[] patched = classfileBuffer.clone();
@@ -1279,6 +1509,7 @@ public class TrapGaintClientAgent {
             public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                                     ProtectionDomain protectionDomain, byte[] classfileBuffer) {
                 try {
+                    if (!discoveryEnabled()) return null;
                     if (className != null && (className.equals("net/minecraft/client/renderer/RenderPipelines")
                             || className.equals("com/mojang/blaze3d/pipeline/RenderPipeline")
                             || className.equals("com/mojang/blaze3d/pipeline/RenderPipelines")
@@ -1421,7 +1652,7 @@ public class TrapGaintClientAgent {
                         public void visitEnd() {
                             if (injected[0] && ggeType[0] != null && isBase) {
                                 String ft = fontFieldType[0] != null ? fontFieldType[0] : mc("net/minecraft/client/gui/Font");
-                                generateModMenuMethod(cv, screenClass, ggeType[0], ft);
+                                generateModMenuMethod(cv, screenClass, ggeType[0], ft, false);
                             }
                             super.visitEnd();
                         }
@@ -1442,6 +1673,272 @@ public class TrapGaintClientAgent {
                 return null;
             }
         });
+
+        // Raw ClassFileTransformer for net.minecraft.client.main.Main — rewrites the
+        // --versionType launch argument to "release" before the game reads it, so
+        // vanilla never renders the bottom-left "Minecraft <ver>/<type>" watermark.
+        // Main is never obfuscated on any version (1.8-26.x), so one literal class
+        // match covers everything. Fail-open like every other transformer.
+        inst.addTransformer(new ClassFileTransformer() {
+            @Override
+            public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
+                                    ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+                try {
+                    if (!"net/minecraft/client/main/Main".equals(className)) return null;
+                    // Patch class file version for older ASM (Java 25 = version 69, ASM
+                    // supports up to 65); restored on the written bytes below.
+                    byte[] patched = classfileBuffer.clone();
+                    int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
+                    if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
+                    net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(patched);
+                    net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
+                        net.bytebuddy.jar.asm.ClassWriter.COMPUTE_MAXS);
+                    final boolean[] hooked = {false};
+                    net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
+                        @Override
+                        public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
+                            MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
+                            if (name.equals("main") && desc.equals("([Ljava/lang/String;)V")
+                                && (access & Opcodes.ACC_STATIC) != 0) {
+                                hooked[0] = true;
+                                // Two-instruction prologue: load the args array and hand it to the
+                                // agent, which mutates --versionType in place before main() parses
+                                // it. No branches or frames — matches the codebase's direct-call
+                                // pattern (game classes on the classpath resolve the agent class).
+                                return new MethodVisitor(Opcodes.ASM9, mv) {
+                                    @Override
+                                    public void visitCode() {
+                                        super.visitCode();
+                                        visitVarInsn(Opcodes.ALOAD, 0);
+                                        visitMethodInsn(Opcodes.INVOKESTATIC,
+                                            "org/trapgaint/client/agent/TrapGaintClientAgent",
+                                            "fixVersionTypeArgs", "([Ljava/lang/String;)V", false);
+                                    }
+                                };
+                            }
+                            return mv;
+                        }
+                    };
+                    cr.accept(cv, 0);
+                    if (!hooked[0]) return null;
+                    byte[] result = cw.toByteArray();
+                    if (originalMajor > 65) {
+                        result[6] = (byte) ((originalMajor >> 8) & 0xFF);
+                        result[7] = (byte) (originalMajor & 0xFF);
+                    }
+                    debugLog("[TrapGaint] versionType arg fix injected into Main");
+                    return result;
+                } catch (Throwable e) {
+                    debugLog("[TrapGaint] Main versionType transform FAILED: " + e);
+                    return null;
+                }
+            }
+        });
+
+        // Raw ClassFileTransformer for GameRenderer — Zoom mod. Multiplies the FOV
+        // return value by 0.25 while trapgaint.zoom == "0.25" (set per-frame by
+        // HudMods when the zoom key is held). The FOV method is matched by SHAPE —
+        // (Camera-like ref, float, boolean) -> double|float — so no per-version
+        // method mapping is needed. Fail-open: no match, no transform, no crash.
+        if (mcVersionNum >= 11400) {
+            inst.addTransformer(new ClassFileTransformer() {
+                @Override
+                public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
+                                        ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+                    try {
+                        if (className == null) return null;
+                        // 1.14-1.21: FOV lives in GameRenderer as (CameraLike, float, boolean) -> double|float.
+                        // 26.x+: FOV moved to Camera.calculateFov(float) -> float (named jars).
+                        final boolean isCamera = className.equals("net/minecraft/client/Camera");
+                        if (!isCamera
+                            && !(className.endsWith("/GameRenderer") && className.contains("client/renderer"))
+                            && !isNamedClass(className, "net/minecraft/client/renderer/GameRenderer")) return null;
+                        byte[] patched = classfileBuffer.clone();
+                        int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
+                        if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
+                        net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(patched);
+                        net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
+                            net.bytebuddy.jar.asm.ClassWriter.COMPUTE_FRAMES) {
+                            @Override protected String getCommonSuperClass(String t1, String t2) { return "java/lang/Object"; }
+                        };
+                        final boolean[] hooked = {false};
+                        net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
+                            @Override
+                            public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
+                                MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
+                                boolean match;
+                                if (isCamera) {
+                                    // 26.x named: calculateFov(float) -> float (NOT calculateHudFov)
+                                    match = !hooked[0] && name.equals("calculateFov") && desc.equals("(F)F");
+                                } else {
+                                    match = !hooked[0] && desc.matches("\\(L[^;]+;FZ\\)[DF]");
+                                }
+                                if (match) {
+                                    hooked[0] = true;
+                                    final boolean retDouble = desc.endsWith(")D");
+                                    debugLog("[TrapGaint] Zoom hook on GameRenderer." + name + desc);
+                                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                                        @Override
+                                        public void visitInsn(int opcode) {
+                                            if ((retDouble && opcode == Opcodes.DRETURN)
+                                                || (!retDouble && opcode == Opcodes.FRETURN)) {
+                                                // stack: fov value
+                                                super.visitLdcInsn("trapgaint.zoom");
+                                                super.visitLdcInsn("1.0");
+                                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System",
+                                                    "getProperty",
+                                                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+                                                super.visitLdcInsn("0.25");
+                                                super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/String",
+                                                    "equals", "(Ljava/lang/Object;)Z", false);
+                                                net.bytebuddy.jar.asm.Label noZoom = new net.bytebuddy.jar.asm.Label();
+                                                super.visitJumpInsn(Opcodes.IFEQ, noZoom);
+                                                if (retDouble) {
+                                                    super.visitLdcInsn(0.25d);
+                                                    super.visitInsn(Opcodes.DMUL);
+                                                } else {
+                                                    super.visitLdcInsn(0.25f);
+                                                    super.visitInsn(Opcodes.FMUL);
+                                                }
+                                                super.visitLabel(noZoom);
+                                            }
+                                            super.visitInsn(opcode);
+                                        }
+                                    };
+                                }
+                                return mv;
+                            }
+                        };
+                        cr.accept(cv, 0);
+                        if (!hooked[0]) return null;
+                        byte[] result = cw.toByteArray();
+                        if (originalMajor > 65) {
+                            result[6] = (byte)((originalMajor >> 8) & 0xFF);
+                            result[7] = (byte)(originalMajor & 0xFF);
+                        }
+                        debugLog("[TrapGaint] Zoom FOV transform complete: " + className);
+                        return result;
+                    } catch (Throwable t) {
+                        debugLog("[TrapGaint] Zoom FOV transform FAILED: " + t);
+                        return null;
+                    }
+                }
+            });
+        }
+
+        // Raw ClassFileTransformer for MouseHandler — forwards button press events to
+        // HudMods.onMouseButton for exact CPS counting (polling fallback misses
+        // sub-frame taps). Reflective via system classloader, own try/catch, fail-open.
+        if (mcVersionNum >= 11400) {
+            inst.addTransformer(new ClassFileTransformer() {
+                @Override
+                public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
+                                        ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+                    try {
+                        if (className == null) return null;
+                        if (!className.endsWith("/MouseHandler")
+                            && !isNamedClass(className, "net/minecraft/client/MouseHandler")) return null;
+                        final String obfOnButton = mm("net/minecraft/client/MouseHandler", "onButton");
+                        byte[] patched = classfileBuffer.clone();
+                        int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
+                        if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
+                        net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(patched);
+                        net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
+                            net.bytebuddy.jar.asm.ClassWriter.COMPUTE_FRAMES) {
+                            @Override protected String getCommonSuperClass(String t1, String t2) { return "java/lang/Object"; }
+                        };
+                        final boolean[] hooked = {false};
+                        net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
+                            @Override
+                            public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
+                                MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
+                                // onButton(long window, int button, int action, int mods) —
+                                // named jars (26.x) route the GLFW callback through
+                                // lambda$setup$N with the same descriptor.
+                                if (!hooked[0] && desc.equals("(JIII)V")
+                                    && (name.equals("onButton") || name.equals(obfOnButton)
+                                        || name.startsWith("lambda$"))) {
+                                    hooked[0] = true;
+                                    final boolean isStatic = (access & Opcodes.ACC_STATIC) != 0;
+                                    final int btnIdx = isStatic ? 2 : 3;
+                                    final int actIdx = isStatic ? 3 : 4;
+                                    debugLog("[TrapGaint] CPS hook on MouseHandler." + name + desc);
+                                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                                        @Override
+                                        public void visitCode() {
+                                            super.visitCode();
+                                            net.bytebuddy.jar.asm.Label t0 = new net.bytebuddy.jar.asm.Label();
+                                            net.bytebuddy.jar.asm.Label t1 = new net.bytebuddy.jar.asm.Label();
+                                            net.bytebuddy.jar.asm.Label h = new net.bytebuddy.jar.asm.Label();
+                                            net.bytebuddy.jar.asm.Label after = new net.bytebuddy.jar.asm.Label();
+                                            super.visitTryCatchBlock(t0, t1, h, "java/lang/Throwable");
+                                            super.visitLabel(t0);
+                                            super.visitLdcInsn("org.trapgaint.client.agent.HudMods");
+                                            super.visitInsn(Opcodes.ICONST_1);
+                                            super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/ClassLoader",
+                                                "getSystemClassLoader", "()Ljava/lang/ClassLoader;", false);
+                                            super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Class",
+                                                "forName", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;", false);
+                                            super.visitLdcInsn("onMouseButton");
+                                            super.visitInsn(Opcodes.ICONST_2);
+                                            super.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Class");
+                                            super.visitInsn(Opcodes.DUP);
+                                            super.visitInsn(Opcodes.ICONST_0);
+                                            super.visitFieldInsn(Opcodes.GETSTATIC, "java/lang/Integer",
+                                                "TYPE", "Ljava/lang/Class;");
+                                            super.visitInsn(Opcodes.AASTORE);
+                                            super.visitInsn(Opcodes.DUP);
+                                            super.visitInsn(Opcodes.ICONST_1);
+                                            super.visitFieldInsn(Opcodes.GETSTATIC, "java/lang/Integer",
+                                                "TYPE", "Ljava/lang/Class;");
+                                            super.visitInsn(Opcodes.AASTORE);
+                                            super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class",
+                                                "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", false);
+                                            super.visitInsn(Opcodes.ACONST_NULL);
+                                            super.visitInsn(Opcodes.ICONST_2);
+                                            super.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+                                            super.visitInsn(Opcodes.DUP);
+                                            super.visitInsn(Opcodes.ICONST_0);
+                                            super.visitVarInsn(Opcodes.ILOAD, btnIdx);
+                                            super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Integer",
+                                                "valueOf", "(I)Ljava/lang/Integer;", false);
+                                            super.visitInsn(Opcodes.AASTORE);
+                                            super.visitInsn(Opcodes.DUP);
+                                            super.visitInsn(Opcodes.ICONST_1);
+                                            super.visitVarInsn(Opcodes.ILOAD, actIdx);
+                                            super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Integer",
+                                                "valueOf", "(I)Ljava/lang/Integer;", false);
+                                            super.visitInsn(Opcodes.AASTORE);
+                                            super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Method",
+                                                "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+                                            super.visitInsn(Opcodes.POP);
+                                            super.visitLabel(t1);
+                                            super.visitJumpInsn(Opcodes.GOTO, after);
+                                            super.visitLabel(h);
+                                            super.visitInsn(Opcodes.POP);
+                                            super.visitLabel(after);
+                                        }
+                                    };
+                                }
+                                return mv;
+                            }
+                        };
+                        cr.accept(cv, 0);
+                        if (!hooked[0]) return null;
+                        byte[] result = cw.toByteArray();
+                        if (originalMajor > 65) {
+                            result[6] = (byte)((originalMajor >> 8) & 0xFF);
+                            result[7] = (byte)(originalMajor & 0xFF);
+                        }
+                        debugLog("[TrapGaint] CPS MouseHandler transform complete: " + className);
+                        return result;
+                    } catch (Throwable t) {
+                        debugLog("[TrapGaint] CPS MouseHandler transform FAILED: " + t);
+                        return null;
+                    }
+                }
+            });
+        }
 
         // Raw ClassFileTransformer for Gui (HUD) — renders mod menu overlay every frame, even without a Screen
         inst.addTransformer(new ClassFileTransformer() {
@@ -1467,11 +1964,65 @@ public class TrapGaintClientAgent {
                     final String guiClass = className;
                     final String[] ggeType = {null};
                     final boolean[] injected = {false};
+                    final String[] vanillaHooked = {null};
+                    final String[] vanillaHiddenEls = {null};
+
+                    // Pre-scan for vanilla-move targets on OBFUSCATED jars, where method
+                    // names carry no meaning: the hotbar renderer is the only method
+                    // reading the static field assigned from the "hud/hotbar" sprite
+                    // string in <clinit>; the status-bars renderer is the method pushing
+                    // >=2 of the profiler markers "health"/"food"/"armor"/"air".
+                    final java.util.Set<String> preHotbar = new java.util.HashSet<String>();
+                    final java.util.Set<String> preHealth = new java.util.HashSet<String>();
+                    if (mcVersionNum >= 12000) {
+                        try {
+                            net.bytebuddy.jar.asm.ClassReader preCr = new net.bytebuddy.jar.asm.ClassReader(patched);
+                            final String[] hotbarField = {null};
+                            preCr.accept(new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9) {
+                                @Override
+                                public MethodVisitor visitMethod(int a, String n, String d, String s, String[] e) {
+                                    if (!n.equals("<clinit>")) return null;
+                                    return new MethodVisitor(Opcodes.ASM9) {
+                                        private Object lastLdc;
+                                        @Override public void visitLdcInsn(Object v) { lastLdc = v; }
+                                        @Override public void visitFieldInsn(int op, String owner, String fn, String fd) {
+                                            if (op == Opcodes.PUTSTATIC && owner.equals(guiClass)
+                                                && "hud/hotbar".equals(lastLdc)) hotbarField[0] = fn;
+                                        }
+                                    };
+                                }
+                            }, net.bytebuddy.jar.asm.ClassReader.SKIP_FRAMES);
+                            preCr.accept(new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9) {
+                                @Override
+                                public MethodVisitor visitMethod(int a, String n, String d, String s, String[] e) {
+                                    if ((a & Opcodes.ACC_STATIC) != 0 || n.startsWith("<")) return null;
+                                    final String key = n + " " + d;
+                                    return new MethodVisitor(Opcodes.ASM9) {
+                                        private int statusStrings = 0;
+                                        @Override public void visitFieldInsn(int op, String o, String fn, String fd) {
+                                            if (op == Opcodes.GETSTATIC && o.equals(guiClass)
+                                                && fn.equals(hotbarField[0])) preHotbar.add(key);
+                                        }
+                                        @Override public void visitLdcInsn(Object v) {
+                                            if ("health".equals(v) || "food".equals(v)
+                                                || "armor".equals(v) || "air".equals(v)) {
+                                                if (++statusStrings >= 2) preHealth.add(key);
+                                            }
+                                        }
+                                    };
+                                }
+                            }, net.bytebuddy.jar.asm.ClassReader.SKIP_FRAMES);
+                        } catch (Throwable pre) {
+                            debugLog("[TrapGaint] Vanilla-move pre-scan failed: " + pre);
+                        }
+                    }
                     net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
                         @Override
                         public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
                             MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
-                            debugLog("[TrapGaint] Gui method: " + name + desc + " access=" + access);
+                            if (discoveryEnabled()) {
+                                debugLog("[TrapGaint] Gui method: " + name + desc + " access=" + access);
+                            }
                             if (!injected[0] && (access & Opcodes.ACC_STATIC) == 0) {
                                 boolean matched = false;
                                 if (mcVersionNum >= 12000) {
@@ -1569,6 +2120,88 @@ public class TrapGaintClientAgent {
                                     };
                                 }
                             }
+                            // Hideable vanilla elements (Hide Bossbar / Hide Sidebar mods, and the
+                            // vanilla crosshair whenever the custom Crosshair mod is on): early-
+                            // return from the element's render method when hidden.
+                            if ((access & Opcodes.ACC_STATIC) == 0 && desc.startsWith("(L")
+                                && desc.endsWith(")V") && !name.startsWith("lambda$")
+                                && mcVersionNum >= 11600) {
+                                String hideElem = null;
+                                int semiH = desc.indexOf(';');
+                                String p1h = semiH > 2 ? desc.substring(2, semiH) : "";
+                                boolean guiParamH = p1h.contains("GuiGraphics") || p1h.contains("PoseStack");
+                                if (!guiParamH) {
+                                    String mgg = mc("net/minecraft/client/gui/GuiGraphics");
+                                    String mps = mc("com/mojang/blaze3d/vertex/PoseStack");
+                                    guiParamH = (mgg != null && p1h.equals(mgg))
+                                        || (mps != null && p1h.equals(mps));
+                                }
+                                if (name.contains("BossOverlay")) hideElem = "bossbar";
+                                else if (name.contains("ScoreboardSidebar")) hideElem = "scoreboard";
+                                else if (name.contains("Crosshair")
+                                    || (guiParamH && name.equals(mm("net/minecraft/client/gui/Gui", "renderCrosshair")))) {
+                                    hideElem = "crosshair";
+                                }
+                                if (hideElem != null) {
+                                    final String he = hideElem;
+                                    if (vanillaHiddenEls[0] == null) vanillaHiddenEls[0] = he;
+                                    else if (!vanillaHiddenEls[0].contains(he)) vanillaHiddenEls[0] += "," + he;
+                                    debugLog("[TrapGaint] Vanilla-hide hook: Gui." + name + " -> " + he);
+                                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                                        @Override
+                                        public void visitCode() {
+                                            super.visitCode();
+                                            emitVanillaHiddenCheck(this, he);
+                                        }
+                                    };
+                                }
+                            }
+                            // Vanilla HUD movement: wrap per-element render/extract methods with a
+                            // reflective HudMods pose translate. Matches by real name (26.x named
+                            // jars), mapped obf name, or the structural pre-scan (obf jars).
+                            if ((access & Opcodes.ACC_STATIC) == 0 && desc.startsWith("(L")
+                                && mcVersionNum >= 12000) {
+                                int semi = desc.indexOf(';');
+                                String p1 = semi > 2 ? desc.substring(2, semi) : "";
+                                boolean gfxParam = p1.contains("GuiGraphics");
+                                if (!gfxParam) {
+                                    String mappedGG = mc("net/minecraft/client/gui/GuiGraphics");
+                                    gfxParam = mappedGG != null && p1.equals(mappedGG);
+                                }
+                                String velem = null;
+                                if (gfxParam) {
+                                    String preKey = name + " " + desc;
+                                    if (name.contains("HotbarAndDecorations") || name.contains("ItemHotbar")
+                                        || name.equals("renderHotbar")
+                                        || name.equals(mm("net/minecraft/client/gui/Gui", "renderHotbar"))
+                                        || preHotbar.contains(preKey)) velem = "hotbar";
+                                    else if (name.contains("PlayerHealth")
+                                        || name.equals(mm("net/minecraft/client/gui/Gui", "renderPlayerHealth"))
+                                        || preHealth.contains(preKey)) velem = "health";
+                                    else if (name.contains("extractFood") || name.equals("renderFood")) velem = "food";
+                                    else if (name.contains("ExperienceBar")) velem = "xp";
+                                }
+                                if (velem != null) {
+                                    final String ve = velem;
+                                    if (vanillaHooked[0] == null) vanillaHooked[0] = ve;
+                                    else if (!vanillaHooked[0].contains(ve)) vanillaHooked[0] += "," + ve;
+                                    debugLog("[TrapGaint] Vanilla-move hook: Gui." + name + " -> " + ve);
+                                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                                        @Override
+                                        public void visitCode() {
+                                            super.visitCode();
+                                            emitVanillaMoveCall(this, "vanillaPre", ve);
+                                        }
+                                        @Override
+                                        public void visitInsn(int opcode) {
+                                            if (opcode == Opcodes.RETURN) {
+                                                emitVanillaMoveCall(this, "vanillaPost", ve);
+                                            }
+                                            super.visitInsn(opcode);
+                                        }
+                                    };
+                                }
+                            }
                             return mv;
                         }
                         @Override
@@ -1577,13 +2210,21 @@ public class TrapGaintClientAgent {
                                 String ft = mc("net/minecraft/client/gui/Font");
                                 generateRegIconMethod(cv, guiClass, ggeType[0]);
                                 generateRegFontTexMethod(cv, guiClass);
-                                generateModMenuMethod(cv, guiClass, ggeType[0], ft);
+                                generateModMenuMethod(cv, guiClass, ggeType[0], ft, true);
                             }
                             super.visitEnd();
                         }
                     };
                     cr.accept(cv, 0);
                     if (injected[0]) {
+                        if (vanillaHooked[0] != null) {
+                            System.setProperty("trapgaint.vanillahud", vanillaHooked[0]);
+                            debugLog("[TrapGaint] Vanilla-move elements: " + vanillaHooked[0]);
+                        }
+                        if (vanillaHiddenEls[0] != null) {
+                            System.setProperty("trapgaint.vanillahide", vanillaHiddenEls[0]);
+                            debugLog("[TrapGaint] Vanilla-hide elements: " + vanillaHiddenEls[0]);
+                        }
                         byte[] result = cw.toByteArray();
                         if (originalMajor > 65) {
                             result[6] = (byte)((originalMajor >> 8) & 0xFF);
@@ -1624,7 +2265,9 @@ public class TrapGaintClientAgent {
                         @Override
                         public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
                             MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
-                            debugLog("[TrapGaint] MultiPack method: " + name + desc + " access=" + access);
+                            if (discoveryEnabled()) {
+                                debugLog("[TrapGaint] MultiPack method: " + name + desc + " access=" + access);
+                            }
                             // Hook getResource(ResourceLocation/Identifier) -> Optional<Resource>
                             boolean isGetResource = !name.equals("<init>") && desc.contains("Optional") &&
                                 (desc.contains("Identifier") || desc.contains("ResourceLocation") ||
@@ -1885,11 +2528,15 @@ public class TrapGaintClientAgent {
                         @Override
                         public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
                             MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
-                            debugLog("[TrapGaint] MouseHandler method: " + name + desc);
+                            if (discoveryEnabled()) {
+                                debugLog("[TrapGaint] MouseHandler method: " + name + desc);
+                            }
                             // Hook cursor position callback (JDD)V and mouse button callback (JIII)V
-                            if ((access & Opcodes.ACC_STATIC) == 0 &&
-                                (desc.equals("(JDD)V") || desc.equals("(JIII)V"))) {
-                                debugLog("[TrapGaint] Hooking MouseHandler." + name + desc);
+                            if (desc.equals("(JDD)V") || desc.equals("(JIII)V")) {
+                                final boolean mouseButtonCallback = desc.equals("(JIII)V");
+                                final int actionIdx = (access & Opcodes.ACC_STATIC) == 0 ? 4 : 3;
+                                debugLog("[TrapGaint] Hooking MouseHandler." + name + desc
+                                    + " static=" + ((access & Opcodes.ACC_STATIC) != 0));
                                 transformed[0] = true;
                                 return new MethodVisitor(Opcodes.ASM9, mv) {
                                     @Override
@@ -1904,6 +2551,12 @@ public class TrapGaintClientAgent {
                                         super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/String", "equals",
                                             "(Ljava/lang/Object;)Z", false);
                                         super.visitJumpInsn(Opcodes.IFNE, skip);
+                                        // Keep releases flowing so a button held before the menu
+                                        // opened cannot remain logically pressed after it closes.
+                                        if (mouseButtonCallback) {
+                                            super.visitVarInsn(Opcodes.ILOAD, actionIdx);
+                                            super.visitJumpInsn(Opcodes.IFEQ, skip);
+                                        }
                                         super.visitInsn(Opcodes.RETURN);
                                         super.visitLabel(skip);
                                     }
@@ -1938,7 +2591,6 @@ public class TrapGaintClientAgent {
             .disableClassFormatChanges()
             .type(ElementMatchers.nameEndsWith("TitleScreen")
                 .or(ElementMatchers.named("net.minecraft.class_442"))
-                .or(ElementMatchers.named("net.minecraft.class_437"))
                 .or(ElementMatchers.named("net.minecraft.class_332"))
                 .or(ElementMatchers.nameContains("GuiGraphics"))
                 .or(ElementMatchers.nameContains("DrawContext"))
@@ -2386,6 +3038,99 @@ public class TrapGaintClientAgent {
                 "(Ljava/lang/String;)V", false);
             mv.visitInsn(Opcodes.ATHROW);
         }
+    }
+
+    /** Emits: try { if (HudMods.vanillaHidden(elem)) return; } catch (Throwable) {} —
+     *  the early-return guard that hides a vanilla element when its mod is on. */
+    private static void emitVanillaHiddenCheck(MethodVisitor mv, String elem) {
+        net.bytebuddy.jar.asm.Label t = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label te = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label cat = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label cont = new net.bytebuddy.jar.asm.Label();
+        mv.visitTryCatchBlock(t, te, cat, "java/lang/Throwable");
+        mv.visitLabel(t);
+        mv.visitLdcInsn("org.trapgaint.client.agent.HudMods");
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/ClassLoader",
+            "getSystemClassLoader", "()Ljava/lang/ClassLoader;", false);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Class",
+            "forName", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;", false);
+        mv.visitLdcInsn("vanillaHidden");
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Class");
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitInsn(Opcodes.ICONST_0);
+        mv.visitLdcInsn(net.bytebuddy.jar.asm.Type.getType("Ljava/lang/String;"));
+        mv.visitInsn(Opcodes.AASTORE);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class",
+            "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", false);
+        mv.visitInsn(Opcodes.ACONST_NULL);
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitInsn(Opcodes.ICONST_0);
+        mv.visitLdcInsn(elem);
+        mv.visitInsn(Opcodes.AASTORE);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Method",
+            "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Boolean");
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Boolean",
+            "booleanValue", "()Z", false);
+        mv.visitLabel(te);
+        mv.visitJumpInsn(Opcodes.IFEQ, cont);
+        mv.visitInsn(Opcodes.RETURN);
+        mv.visitLabel(cat);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitLabel(cont);
+    }
+
+    /** Emits: try { HudMods.<method>(elem, arg1); } catch (Throwable ignored) {} —
+     *  the reflective vanilla-HUD pose shift around an element's render method. */
+    private static void emitVanillaMoveCall(MethodVisitor mv, String method, String elem) {
+        net.bytebuddy.jar.asm.Label t = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label te = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label cat = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label after = new net.bytebuddy.jar.asm.Label();
+        mv.visitTryCatchBlock(t, te, cat, "java/lang/Throwable");
+        mv.visitLabel(t);
+        mv.visitLdcInsn("org.trapgaint.client.agent.HudMods");
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/ClassLoader",
+            "getSystemClassLoader", "()Ljava/lang/ClassLoader;", false);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Class",
+            "forName", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;", false);
+        mv.visitLdcInsn(method);
+        mv.visitInsn(Opcodes.ICONST_2);
+        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Class");
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitInsn(Opcodes.ICONST_0);
+        mv.visitLdcInsn(net.bytebuddy.jar.asm.Type.getType("Ljava/lang/String;"));
+        mv.visitInsn(Opcodes.AASTORE);
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitLdcInsn(net.bytebuddy.jar.asm.Type.getType("Ljava/lang/Object;"));
+        mv.visitInsn(Opcodes.AASTORE);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class",
+            "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", false);
+        mv.visitInsn(Opcodes.ACONST_NULL);
+        mv.visitInsn(Opcodes.ICONST_2);
+        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitInsn(Opcodes.ICONST_0);
+        mv.visitLdcInsn(elem);
+        mv.visitInsn(Opcodes.AASTORE);
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitVarInsn(Opcodes.ALOAD, 1);
+        mv.visitInsn(Opcodes.AASTORE);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Method",
+            "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitLabel(te);
+        mv.visitJumpInsn(Opcodes.GOTO, after);
+        mv.visitLabel(cat);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitLabel(after);
     }
 
     private static void generateRegIconMethod(net.bytebuddy.jar.asm.ClassVisitor cv,
@@ -3295,12 +4040,57 @@ public class TrapGaintClientAgent {
     }
 
     private static void generateModMenuMethod(net.bytebuddy.jar.asm.ClassVisitor cv,
-            String screenClass, String guiGraphicsType, String fontType) {
-        debugLog("[TrapGaint] Generating trapgaint$renderModMenu in " + screenClass);
+            String screenClass, String guiGraphicsType, String fontType, boolean hudBridge) {
+        debugLog("[TrapGaint] Generating trapgaint$renderModMenu in " + screenClass
+            + " hudBridge=" + hudBridge);
         MethodVisitor mv = cv.visitMethod(
             Opcodes.ACC_PUBLIC | Opcodes.ACC_SYNTHETIC,
             "trapgaint$renderModMenu", "(Ljava/lang/Object;)V", null, null);
         mv.visitCode();
+
+        // === HUD mods bridge (Gui class only, modern eras) ===
+        // Runs EVERY frame, before the menu-closed early-return: HudMods renders the
+        // HUD elements (FPS/CPS/Keystrokes/...) and, when trapgaint.modmenu == "mods",
+        // the Java-side mods panel. Own try/catch: a HudMods failure must never take
+        // down the vanilla HUD render.
+        if (hudBridge && mcVersionNum >= 11600) {
+            net.bytebuddy.jar.asm.Label hudTry = new net.bytebuddy.jar.asm.Label();
+            net.bytebuddy.jar.asm.Label hudTryEnd = new net.bytebuddy.jar.asm.Label();
+            net.bytebuddy.jar.asm.Label hudCatch = new net.bytebuddy.jar.asm.Label();
+            net.bytebuddy.jar.asm.Label afterHud = new net.bytebuddy.jar.asm.Label();
+            mv.visitTryCatchBlock(hudTry, hudTryEnd, hudCatch, "java/lang/Throwable");
+            mv.visitLabel(hudTry);
+            mv.visitLdcInsn("org.trapgaint.client.agent.HudMods");
+            mv.visitInsn(Opcodes.ICONST_1);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/ClassLoader",
+                "getSystemClassLoader", "()Ljava/lang/ClassLoader;", false);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Class",
+                "forName", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;", false);
+            mv.visitLdcInsn("render");
+            mv.visitInsn(Opcodes.ICONST_1);
+            mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Class");
+            mv.visitInsn(Opcodes.DUP);
+            mv.visitInsn(Opcodes.ICONST_0);
+            mv.visitLdcInsn(net.bytebuddy.jar.asm.Type.getType("Ljava/lang/Object;"));
+            mv.visitInsn(Opcodes.AASTORE);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class",
+                "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", false);
+            mv.visitInsn(Opcodes.ACONST_NULL);
+            mv.visitInsn(Opcodes.ICONST_1);
+            mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+            mv.visitInsn(Opcodes.DUP);
+            mv.visitInsn(Opcodes.ICONST_0);
+            mv.visitVarInsn(Opcodes.ALOAD, 1);
+            mv.visitInsn(Opcodes.AASTORE);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Method",
+                "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+            mv.visitInsn(Opcodes.POP);
+            mv.visitLabel(hudTryEnd);
+            mv.visitJumpInsn(Opcodes.GOTO, afterHud);
+            mv.visitLabel(hudCatch);
+            mv.visitInsn(Opcodes.POP);
+            mv.visitLabel(afterHud);
+        }
 
         net.bytebuddy.jar.asm.Label done = new net.bytebuddy.jar.asm.Label();
         net.bytebuddy.jar.asm.Label tryStart = new net.bytebuddy.jar.asm.Label();
@@ -3789,11 +4579,19 @@ public class TrapGaintClientAgent {
         mv.visitVarInsn(Opcodes.ILOAD, 28);
         mv.visitIntInsn(Opcodes.SIPUSH, 170);
         mv.visitJumpInsn(Opcodes.IF_ICMPGE, clickTryEnd);
-        // Click on HUD EDITOR — placeholder for now
+        // Click on HUD EDITOR — open the draggable HUD editor overlay
+        mv.visitLdcInsn("trapgaint.modmenu");
+        mv.visitLdcInsn("hudedit");
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "setProperty",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+        mv.visitInsn(Opcodes.POP);
         mv.visitJumpInsn(Opcodes.GOTO, clickTryEnd);
 
         mv.visitLabel(notHubClick);
 
+        // Modern versions (>=1.16): mods-panel clicks are handled Java-side by
+        // HudMods.renderMenu via GLFW polling — the ASM grid below stays legacy-only.
+        if (mcVersionNum < 11600) {
         // ======= MODS CLICK DETECTION =======
         // Hit test: relative to card grid origin (menuX+0, menuY+26)
         mv.visitVarInsn(Opcodes.ILOAD, 25);
@@ -3931,6 +4729,7 @@ public class TrapGaintClientAgent {
             "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
         mv.visitInsn(Opcodes.POP);
         mv.visitLabel(afterToggle);
+        } // end legacy-only mods click detection
 
         mv.visitLabel(clickTryEnd);
         mv.visitJumpInsn(Opcodes.GOTO, afterClick);
@@ -3975,6 +4774,9 @@ public class TrapGaintClientAgent {
         mv.visitJumpInsn(Opcodes.GOTO, afterRender);
         mv.visitLabel(notHubRender);
 
+        // Modern versions (>=1.16): the mods panel is rendered Java-side by
+        // HudMods.renderMenu (paged grid, all Phase-1 mods). ASM panel is legacy-only.
+        if (mcVersionNum < 11600) {
         // ======= MODS PANEL RENDERING =======
         // Blur-like overlay
         emitFill(mv, g, -500, -500, 980, 1000, 0x55000000);
@@ -4023,6 +4825,7 @@ public class TrapGaintClientAgent {
         emitCard(mv, g, f, "Minimap", "co-ordinate", 5, true, 0, 138, 160, 112, 40, 40);
         emitCard(mv, g, f, "FPS", "cps", 3, false, 160, 138, 160, 112, 40, 40);
         emitCard(mv, g, f, "Coords", "keystroke", 4, false, 320, 138, 160, 112, 40, 40);
+        } // end legacy-only mods panel rendering
 
         mv.visitLabel(afterRender);
 
@@ -4076,7 +4879,114 @@ public class TrapGaintClientAgent {
         return bos.toByteArray();
     }
 
-    private static void debugLog(String msg) {
+    /**
+     * Copy one bundled image to the temp cache only when its JAR entry changed.
+     * JarEntry CRC/size metadata avoids decoding and rewriting roughly 20 MB of
+     * panorama/icon PNGs on every launch. Returns true when a fresh copy was made.
+     */
+    private static boolean copyBundledResourceIfChanged(String resourcePath, java.io.File output)
+            throws java.io.IOException {
+        java.net.URL url = ClassLoader.getSystemResource(resourcePath);
+        if (url == null) url = TrapGaintClientAgent.class.getResource("/" + resourcePath);
+        if (url == null) return false;
+
+        String stamp = resourceStamp(url);
+        java.io.File stampFile = new java.io.File(output.getPath() + ".stamp");
+        if (output.isFile() && stamp.equals(readTextFile(stampFile))) return false;
+
+        java.net.URLConnection connection = url.openConnection();
+        connection.setUseCaches(false);
+        java.io.InputStream input = connection.getInputStream();
+        byte[] data;
+        try {
+            data = readAllBytesCompat(input);
+        } finally {
+            input.close();
+        }
+
+        java.io.File parent = output.getParentFile();
+        if (parent != null) parent.mkdirs();
+        java.io.File temporary = new java.io.File(output.getPath() + ".tmp-"
+            + Long.toHexString(System.nanoTime()));
+        java.io.FileOutputStream out = new java.io.FileOutputStream(temporary);
+        try {
+            out.write(data);
+            out.getFD().sync();
+        } finally {
+            out.close();
+        }
+        if (output.exists() && !temporary.renameTo(output)) {
+            // Unix rename replaces atomically; Windows requires the old file to
+            // be removed first. A failed replacement must never leave a partial
+            // destination behind.
+            if (!output.delete() || !temporary.renameTo(output)) {
+                temporary.delete();
+                throw new java.io.IOException("could not replace " + output);
+            }
+        } else if (!output.exists() && !temporary.renameTo(output)) {
+            temporary.delete();
+            throw new java.io.IOException("could not install " + output);
+        }
+        writeTextFile(stampFile, stamp);
+        return true;
+    }
+
+    private static String resourceStamp(java.net.URL url) throws java.io.IOException {
+        java.net.URLConnection connection = url.openConnection();
+        connection.setUseCaches(false);
+        if (connection instanceof java.net.JarURLConnection) {
+            java.util.jar.JarEntry entry =
+                ((java.net.JarURLConnection) connection).getJarEntry();
+            if (entry != null) {
+                // CRC and size identify the payload; ZIP timestamps change on
+                // every rebuild and would force a needless multi-megabyte copy.
+                return "jar|" + entry.getCrc() + "|" + entry.getSize();
+            }
+        }
+        return url.toExternalForm() + "|" + connection.getContentLengthLong()
+            + "|" + connection.getLastModified();
+    }
+
+    private static String readTextFile(java.io.File file) {
+        if (!file.isFile()) return "";
+        try {
+            java.io.FileInputStream in = new java.io.FileInputStream(file);
+            try {
+                return new String(readAllBytesCompat(in), "UTF-8");
+            } finally {
+                in.close();
+            }
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void writeTextFile(java.io.File file, String text) throws java.io.IOException {
+        java.io.FileOutputStream out = new java.io.FileOutputStream(file);
+        try {
+            out.write(text.getBytes("UTF-8"));
+            out.getFD().sync();
+        } finally {
+            out.close();
+        }
+    }
+
+    /** Called from bytecode injected at the start of Main.main: forces the
+     *  --versionType launch argument to "release" so vanilla never renders the
+     *  bottom-left "Minecraft <ver>/<type>" watermark in-game. */
+    public static void fixVersionTypeArgs(String[] args) {
+        try {
+            if (args == null) return;
+            for (int i = 0; i < args.length - 1; i++) {
+                if ("--versionType".equals(args[i]) && !"release".equals(args[i + 1])) {
+                    debugLog("[TrapGaint] versionType '" + args[i + 1] + "' -> 'release'");
+                    args[i + 1] = "release";
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static void debugLog(String msg) {
         try {
             String home = System.getProperty("user.home");
             java.io.File f = new java.io.File(home, "trapgaint_debug.log");
@@ -4085,6 +4995,10 @@ public class TrapGaintClientAgent {
             fw.close();
             System.err.println(msg);
         } catch (Exception ignored) {}
+    }
+
+    private static boolean discoveryEnabled() {
+        return "true".equals(System.getProperty("trapgaint.debug.discovery"));
     }
 
     private static boolean isLogoDrawCall(String owner, String name, String desc) {
@@ -4458,16 +5372,43 @@ public class TrapGaintClientAgent {
         return java.util.Optional.empty();
     }
 
-    // Advice: mark when we're inside TitleScreen.render()
+    // Advice: reinforce the durable setScreen-based state while TitleScreen renders.
     public static class TitleScreenRenderAdvice {
         @net.bytebuddy.asm.Advice.OnMethodEnter
-        public static void onEnter() {
-            System.setProperty("trapgaint.client.inTitleScreen", "true");
+        public static void onEnter(
+                @net.bytebuddy.asm.Advice.This(optional = true) Object receiver) {
+            if (isTitleScreenObject(receiver)) {
+                System.setProperty("trapgaint.client.inTitleScreen", "true");
+            }
         }
-        @net.bytebuddy.asm.Advice.OnMethodExit
-        public static void onExit() {
-            System.setProperty("trapgaint.client.inTitleScreen", "false");
+    }
+
+    public static String renderedText(Object value) {
+        if (value == null) return "";
+        if (value instanceof String) return (String) value;
+        try {
+            java.lang.reflect.Method getString = value.getClass().getMethod("getString");
+            Object rendered = getString.invoke(value);
+            if (rendered instanceof String) return (String) rendered;
+        } catch (Throwable ignored) {
         }
+        return String.valueOf(value);
+    }
+
+    public static boolean isMojangCopyright(String text) {
+        if (text == null) return false;
+        String normalized = text.toLowerCase(java.util.Locale.ROOT);
+        return normalized.contains("copyright mojang")
+            || normalized.contains("do not distribute");
+    }
+
+    public static boolean isTitleBranding(String text) {
+        if (text == null) return false;
+        String normalized = text.toLowerCase(java.util.Locale.ROOT);
+        return normalized.contains("fabric") || normalized.contains("forge")
+            || normalized.contains("mcp") || normalized.contains("mods loaded")
+            || normalized.contains("minecraft 1.") || normalized.contains("minecraft 2")
+            || normalized.contains("menu.modded") || normalized.contains("quilt");
     }
 
     // Advice: hide version/mod text by moving Y off-screen (int variant)
@@ -4475,15 +5416,14 @@ public class TrapGaintClientAgent {
         @net.bytebuddy.asm.Advice.OnMethodEnter
         public static void onEnter(@net.bytebuddy.asm.Advice.Argument(value = 1) Object textObj,
                                    @net.bytebuddy.asm.Advice.Argument(value = 3, readOnly = false) int y) {
-            if ("true".equals(System.getProperty("trapgaint.client.inTitleScreen"))) {
-                String text = String.valueOf(textObj);
-                if (text.contains("Fabric") || text.contains("Forge") || text.contains("MCP")
-                    || text.contains("mods loaded") || text.contains("Copyright Mojang")
-                    || text.contains("Do not distribute") || text.contains("Minecraft 1.")
-                    || text.contains("Minecraft 2") || text.contains("menu.modded")
-                    || text.contains("Quilt")) {
-                    y = 10000;
-                }
+            String directText = String.valueOf(textObj);
+            boolean inTitleScreen = "true".equals(
+                System.getProperty("trapgaint.client.inTitleScreen"));
+            if (isMojangCopyright(directText)) {
+                y = 10000;
+            } else if (inTitleScreen) {
+                String text = renderedText(textObj);
+                if (isMojangCopyright(text) || isTitleBranding(text)) y = 10000;
             }
         }
     }
@@ -4493,15 +5433,14 @@ public class TrapGaintClientAgent {
         @net.bytebuddy.asm.Advice.OnMethodEnter
         public static void onEnter(@net.bytebuddy.asm.Advice.Argument(value = 1) Object textObj,
                                    @net.bytebuddy.asm.Advice.Argument(value = 3, readOnly = false) float y) {
-            if ("true".equals(System.getProperty("trapgaint.client.inTitleScreen"))) {
-                String text = String.valueOf(textObj);
-                if (text.contains("Fabric") || text.contains("Forge") || text.contains("MCP")
-                    || text.contains("mods loaded") || text.contains("Copyright Mojang")
-                    || text.contains("Do not distribute") || text.contains("Minecraft 1.")
-                    || text.contains("Minecraft 2") || text.contains("menu.modded")
-                    || text.contains("Quilt")) {
-                    y = 10000.0f;
-                }
+            String directText = String.valueOf(textObj);
+            boolean inTitleScreen = "true".equals(
+                System.getProperty("trapgaint.client.inTitleScreen"));
+            if (isMojangCopyright(directText)) {
+                y = 10000.0f;
+            } else if (inTitleScreen) {
+                String text = renderedText(textObj);
+                if (isMojangCopyright(text) || isTitleBranding(text)) y = 10000.0f;
             }
         }
     }

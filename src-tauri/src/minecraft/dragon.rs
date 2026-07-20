@@ -458,31 +458,9 @@ impl super::MinecraftLauncher {
         self.state.upsert_profile(&profile).ok();
         println!("[Dragon] Created profile in state: {}", dragon_instance_id);
 
-        progress_callback(0.92, "Installing Dragon Client mod...".to_string());
-
-        // Auto-install Dragon Client mod from GitHub releases to instance mods folder
-        match self
-            .install_dragon_mod(&dragon_instance_id, |mod_progress, mod_status| {
-                // Scale mod installation progress from 0.92 to 0.98
-                let scaled_progress = 0.92 + (mod_progress * 0.06);
-                progress_callback(scaled_progress, format!("[Mod] {}", mod_status));
-            })
-            .await
-        {
-            Ok(_) => {
-                println!("[Dragon] Dragon Client mod installed successfully");
-            }
-            Err(e) => {
-                println!(
-                    "[Dragon] Warning: Failed to install Dragon Client mod: {}",
-                    e
-                );
-                progress_callback(0.98, format!("Warning: Mod installation failed: {}", e));
-                // Continue anyway - Fabric is installed, mod can be added later
-            }
-        }
-
-        println!("[Dragon] Dragon Client mod installation complete");
+        // The Dragon Client mod jar is retired: the injected agents
+        // (client/cursor/panorama/skins) provide all client features now,
+        // so there is nothing to install into the mods folder.
 
         progress_callback(
             1.0,

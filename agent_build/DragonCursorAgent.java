@@ -376,19 +376,39 @@ public class DragonCursorAgent {
 
     public static class GlfwCreateStandardCursorAdvice {
         @Advice.OnMethodExit
-        public static void onExit(@Advice.Argument(0) int shape, @Advice.Return(readOnly = false) long cursorHandle) {
+        public static void onExit(@Advice.Origin Class<?> glfwClass,
+                                  @Advice.Argument(0) int shape,
+                                  @Advice.Return(readOnly = false) long cursorHandle) {
             try {
                 if (shape == 221188) { // GLFW_HAND_CURSOR
-                    if (cursorHandle != 0L) System.setProperty("dragon.cursor.standard.hand.handle", String.valueOf(cursorHandle));
+                    long originalHandle = cursorHandle;
+                    if (originalHandle != 0L) System.setProperty("dragon.cursor.standard.hand.handle", String.valueOf(originalHandle));
                     long pointerHandle = Long.parseLong(System.getProperty("dragon.cursor.pointer.handle", "0"));
-                    if (pointerHandle != 0L) cursorHandle = pointerHandle;
+                    if (pointerHandle != 0L && pointerHandle != originalHandle) {
+                        cursorHandle = pointerHandle;
+                        destroyReplacedStandardCursor(glfwClass, originalHandle, pointerHandle);
+                    }
                 } else if (shape == 221185) { // GLFW_ARROW_CURSOR
-                    if (cursorHandle != 0L) System.setProperty("dragon.cursor.standard.arrow.handle", String.valueOf(cursorHandle));
+                    long originalHandle = cursorHandle;
+                    if (originalHandle != 0L) System.setProperty("dragon.cursor.standard.arrow.handle", String.valueOf(originalHandle));
                     long customHandle = Long.parseLong(System.getProperty("dragon.cursor.custom.handle", "0"));
-                    if (customHandle != 0L) cursorHandle = customHandle;
+                    if (customHandle != 0L && customHandle != originalHandle) {
+                        cursorHandle = customHandle;
+                        destroyReplacedStandardCursor(glfwClass, originalHandle, customHandle);
+                    }
                 }
             } catch (Throwable t) { }
         }
+    }
+
+    /** Release a native standard cursor immediately when its return value is replaced. */
+    public static void destroyReplacedStandardCursor(Class<?> glfwClass,
+                                                     long originalHandle,
+                                                     long replacementHandle) {
+        if (originalHandle == 0L || originalHandle == replacementHandle) return;
+        try {
+            glfwClass.getMethod("glfwDestroyCursor", long.class).invoke(null, originalHandle);
+        } catch (Throwable ignored) { }
     }
 
     public static class GlfwDestroyCursorAdvice {

@@ -28,5 +28,15 @@ src-tauri/target
 
 # Agent build artifacts and sub-repo
 agent_build/classes/
+agent_build/classes_*/
+agent_build/.tmp*/
 agent_build/com/
+agent_build/mc_decomp/
+agent_build/*_check/
+agent_build/*_harness/
+agent_build/*_work/
 Lunar-Client-Main-Menu/
+options.txt
+resourcepacks/
+agent_build/options.txt
+agent_build/resourcepacks/

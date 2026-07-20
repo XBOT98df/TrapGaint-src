@@ -254,13 +254,17 @@ async fn launch_game(
     access_token: Option<String>,
     oder_id: Option<String>,
     tier: Option<String>,
-    dragon_mod_source: Option<String>,
     cursor_image_base64: Option<String>,
     pointer_image_base64: Option<String>,
+    nametag_id: Option<String>,
     loader_type: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    if loader_type.as_deref() == Some("client") && !is_trapgaint_client_version(&version_id) {
+        return Err("TrapGaint Client supports Minecraft 1.16 through 26.1 only.".to_string());
+    }
+
     // Prevent multiple simultaneous launches
     if IS_LAUNCHING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -481,53 +485,12 @@ async fn launch_game(
         
         // Clone version_id before moving it into LaunchOptions
         let version_id_for_monitor = version_id.clone();
-        let requested_dragon_mod_source = dragon_mod_source.unwrap_or_else(|| "github".to_string());
-        let mut dragon_mod_source = requested_dragon_mod_source;
-        
-        // Verify Dragon Client mod for Dragon loader versions (dragon-*)
+        // Dragon Client mod jar is retired: the injected agents (client/cursor/
+        // panorama/skins) replace it, so there is nothing to verify or sync here.
         if version_id_for_monitor.starts_with("dragon-") {
-            if dragon_mod_source.eq_ignore_ascii_case("local") {
-                emit_log(&app_clone, "[Dragon] Using local Dragon Client jar only...");
-                match launcher.use_local_dev_dragon_mod(&version_id_for_monitor) {
-                    Ok(filename) => {
-                        emit_log(&app_clone, &format!("[Dragon] ✓ Local jar synced: {}", filename));
-                    }
-                    Err(e) => {
-                        emit_log(
-                            &app_clone,
-                            &format!(
-                                "[Dragon] Local jar unavailable ({}). Falling back to GitHub release...",
-                                e
-                            ),
-                        );
-                        dragon_mod_source = "github".to_string();
-                    }
-                }
-            }
-
-            if dragon_mod_source.eq_ignore_ascii_case("github") {
-                emit_log(&app_clone, "[Dragon] Verifying Dragon Client mod from GitHub...");
-                match launcher.verify_dragon_mod(&version_id_for_monitor, |_progress, status| {
-                    emit_log(&app_clone, &format!("[Dragon] {}", status));
-                }).await {
-                    Ok(true) => {
-                        emit_log(&app_clone, "[Dragon] ✓ Dragon Client mod installed");
-                    }
-                    Ok(false) => {
-                        emit_log(&app_clone, "[Dragon] ✓ Dragon Client mod verified");
-                    }
-                    Err(e) => {
-                        emit_log(&app_clone, &format!("[Dragon] Warning: {}", e));
-                        // Continue anyway - game can still launch without the mod
-                    }
-                }
-            }
-            
-            // All mods (including Dragon Client) are now installed directly in the mods folder
-            // No copying needed
-            emit_log(&app_clone, "[Dragon] ✓ All mods ready for launch");
+            emit_log(&app_clone, "[Dragon] ✓ Client agents ready for launch");
         }
-        
+
         let cursor_agent_jar_path = match app.path().resource_dir() {
             Ok(dir) => Some(dir.join("resources").join("dragon-cursor-agent.jar").to_string_lossy().to_string()),
             Err(_) => None,
@@ -543,6 +506,11 @@ async fn launch_game(
             Err(_) => None,
         };
 
+        let nametag_agent_jar_path = match app.path().resource_dir() {
+            Ok(dir) => Some(dir.join("resources").join("trapgaint-nametag-agent.jar").to_string_lossy().to_string()),
+            Err(_) => None,
+        };
+
         let options = LaunchOptions {
             version_id,
             username,
@@ -553,14 +521,15 @@ async fn launch_game(
             java_path: None,
             oder_id,
             tier,
-            prefer_local_dragon_mod: dragon_mod_source.eq_ignore_ascii_case("local"),
             is_offline: launch_is_offline,
             skin_username: launch_skin_username,
+            nametag_id,
             cursor_image_base64,
             pointer_image_base64,
             cursor_agent_jar_path,
             panorama_agent_jar_path,
             client_agent_jar_path,
+            nametag_agent_jar_path,
             loader_type: loader_type.clone(),
         };
         
@@ -600,89 +569,12 @@ async fn launch_game(
             &app_clone,
             "[Dragon Skins] Skin server will be ensured during launch",
         );
-        
-        // Create splash screen window
-        let effective_loader_type = loader_type.as_deref().unwrap_or("");
-        let (loader_key, game_version_for_splash, modpack_name) = if effective_loader_type == "client" {
-            ("client", version_id_for_monitor.rsplit('-').next().unwrap_or(&version_id_for_monitor).to_string(), None)
-        } else if version_id_for_monitor.starts_with("lapetus-") {
-            ("dragon", version_id_for_monitor.rsplit('-').next().unwrap_or(&version_id_for_monitor).to_string(), None)
-        } else if version_id_for_monitor.starts_with("fabric-loader-") {
-            ("fabric", version_id_for_monitor.rsplit('-').next().unwrap_or(&version_id_for_monitor).to_string(), None)
-        } else if version_id_for_monitor.starts_with("quilt-loader-") {
-            ("quilt", version_id_for_monitor.rsplit('-').next().unwrap_or(&version_id_for_monitor).to_string(), None)
-        } else if version_id_for_monitor.starts_with("dragon-") {
-            ("dragon", version_id_for_monitor.strip_prefix("dragon-").unwrap_or(&version_id_for_monitor).to_string(), None)
-        } else if version_id_for_monitor.contains("-forge") {
-            ("forge", version_id_for_monitor.replace("-forge", ""), None)
-        } else if version_id_for_monitor.contains("-fabric") {
-            ("fabric", version_id_for_monitor.replace("-fabric", ""), None)
-        } else if version_id_for_monitor.contains("-quilt") {
-            ("quilt", version_id_for_monitor.replace("-quilt", ""), None)
-        } else if version_id_for_monitor.contains("fabulously-optimized") 
-            || version_id_for_monitor.contains("simply-optimized")
-            || version_id_for_monitor.contains("adrenaline")
-            || version_id_for_monitor.contains("additive")
-            || (version_id_for_monitor.contains('-') && !version_id_for_monitor.starts_with("1.")) {
-            // Detect misc/modpack versions - extract modpack name
-            let mc_version = version_id_for_monitor.rsplit('-').next().unwrap_or(&version_id_for_monitor).to_string();
-            let name_parts: Vec<&str> = version_id_for_monitor.rsplitn(2, '-').collect();
-            let modpack_name_raw = if name_parts.len() > 1 { name_parts[1] } else { &version_id_for_monitor };
-            let modpack_display = modpack_name_raw
-                .split('-')
-                .map(|word| {
-                    let mut chars = word.chars();
-                    match chars.next() {
-                        None => String::new(),
-                        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                    }
-                })
-                .collect::<Vec<String>>()
-                .join(" ");
-            ("misc", mc_version, Some(modpack_display))
-        } else {
-            ("vanilla", version_id_for_monitor.clone(), None)
-        };
-        let splash_url = if let Some(modpack) = modpack_name {
-            format!(
-                "splash.html?version={}&loader={}&gameVersion={}&modpackName={}",
-                app_clone.package_info().version,
-                loader_key,
-                game_version_for_splash,
-                urlencoding::encode(&modpack)
-            )
-        } else {
-            format!(
-                "splash.html?version={}&loader={}&gameVersion={}",
-                app_clone.package_info().version,
-                loader_key,
-                game_version_for_splash
-            )
-        };
-        let splash_window = tauri::WebviewWindowBuilder::new(
-            &app_clone,
-            "splash",
-            tauri::WebviewUrl::App(splash_url.into())
-        )
-        .title("Starting Minecraft")
-        .inner_size(920.0, 520.0)
-        .resizable(false)
-        .decorations(false)
-        .center()
-        .always_on_top(true)
-        .build();
 
-        match splash_window {
-            Ok(_) => {
-                if let Some(main_window) = app_clone.get_webview_window("main") {
-                    if let Err(e) = main_window.hide() {
-                        println!("[Splash] Failed to hide main launcher window: {}", e);
-                    }
-                }
-            }
-            Err(e) => {
-                println!("[Splash] Failed to create splash window: {}", e);
-            }
+        // Keep the launcher window visible while Minecraft is preparing/starting.
+        // It is hidden only after the game process has successfully launched.
+        if let Some(main_window) = app_clone.get_webview_window("main") {
+            let _ = main_window.show();
+            let _ = main_window.set_focus();
         }
         
         let app_for_launch = app_clone.clone();
@@ -694,6 +586,15 @@ async fn launch_game(
         
         // If launch was successful, start monitoring the game process
         if launch_result.is_ok() {
+            // Minecraft process started — hide launcher so focus goes to the game.
+            if let Some(main_window) = app_clone.get_webview_window("main") {
+                if let Err(e) = main_window.hide() {
+                    println!("[Launch] Failed to hide main launcher window: {}", e);
+                } else {
+                    println!("[Launch] Launcher hidden — Minecraft is running");
+                }
+            }
+
             // Update Discord RPC with playing status
             let (minecraft_version, loader_type) = if version_id_for_monitor.starts_with("lapetus-") {
                 // Lapetus version format: lapetus-1.20.1-fabric
@@ -731,65 +632,6 @@ async fn launch_game(
             
             // Spawn a background task to monitor the game and clear Discord when it exits
             tokio::spawn(async move {
-                // Keep splash visible until the Minecraft/Java window is actually visible.
-                // Add focus-handoff and startup heuristic fallbacks so splash never gets stuck.
-                let splash_wait_started = tokio::time::Instant::now();
-                let splash_wait_timeout = tokio::time::Duration::from_secs(180);
-                let splash_focus_handoff_grace = tokio::time::Duration::from_secs(4);
-                let splash_startup_heuristic_timeout = tokio::time::Duration::from_secs(45);
-
-                loop {
-                    tokio::time::sleep(tokio::time::Duration::from_millis(700)).await;
-                    let elapsed = splash_wait_started.elapsed();
-
-                    let is_running = is_game_running().await.unwrap_or(false);
-                    if !is_running {
-                        if let Some(splash) = app_for_monitor.get_webview_window("splash") {
-                            let _ = splash.close();
-                            println!("[Splash] Closed splash screen because game process exited");
-                        }
-                        break;
-                    }
-
-                    if is_minecraft_window_visible() {
-                        if let Some(splash) = app_for_monitor.get_webview_window("splash") {
-                            let _ = splash.close();
-                            println!("[Splash] Closed splash screen after Minecraft window appeared");
-                        }
-                        break;
-                    }
-
-                    // If splash lost focus after launch has progressed, assume Minecraft window took focus.
-                    if elapsed >= splash_focus_handoff_grace {
-                        if let Some(splash) = app_for_monitor.get_webview_window("splash") {
-                            if let Ok(is_focused) = splash.is_focused() {
-                                if !is_focused {
-                                    let _ = splash.close();
-                                    println!("[Splash] Closed splash screen after focus handoff to game");
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    // Last-resort heuristic so splash never stays forever on top when OS visibility APIs fail.
-                    if elapsed >= splash_startup_heuristic_timeout {
-                        if let Some(splash) = app_for_monitor.get_webview_window("splash") {
-                            let _ = splash.close();
-                            println!("[Splash] Closed splash screen after startup heuristic timeout");
-                        }
-                        break;
-                    }
-
-                    if elapsed >= splash_wait_timeout {
-                        if let Some(splash) = app_for_monitor.get_webview_window("splash") {
-                            let _ = splash.close();
-                            println!("[Splash] Closed splash screen after fallback timeout");
-                        }
-                        break;
-                    }
-                }
-                
                 // Monitor the game process
                 loop {
                     tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
@@ -892,10 +734,7 @@ async fn launch_game(
                 }
             });
         } else {
-            // Launch failed: close splash and bring launcher back
-            if let Some(splash) = app_clone.get_webview_window("splash") {
-                let _ = splash.close();
-            }
+            // Launch failed: bring the launcher back immediately.
             if let Some(main_window) = app_clone.get_webview_window("main") {
                 let _ = main_window.show();
                 let _ = main_window.set_focus();
@@ -909,6 +748,38 @@ async fn launch_game(
     IS_LAUNCHING.store(false, Ordering::SeqCst);
 
     result
+}
+
+fn is_trapgaint_client_version(version_id: &str) -> bool {
+    let base = version_id.split('-').next().unwrap_or(version_id);
+    let mut parts = base.split('.');
+    let major = parts.next().and_then(|part| part.parse::<u32>().ok());
+    let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+
+    match (major, minor) {
+        (Some(26), Some(1)) => true,
+        (Some(1), Some(minor)) => (16..=21).contains(&minor),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod client_version_tests {
+    use super::is_trapgaint_client_version;
+
+    #[test]
+    fn accepts_supported_client_range() {
+        for version in ["1.16", "1.16.5", "1.19.4", "1.21.11", "26.1", "26.1.2"] {
+            assert!(is_trapgaint_client_version(version), "{version}");
+        }
+    }
+
+    #[test]
+    fn rejects_versions_outside_client_range() {
+        for version in ["1.8.9", "1.14.4", "1.15.2", "1.22", "26.2", "27.1"] {
+            assert!(!is_trapgaint_client_version(version), "{version}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -968,64 +839,6 @@ async fn is_game_running() -> Result<bool, String> {
             .map_err(|e| e.to_string())?;
 
         Ok(output.status.success())
-    }
-}
-
-fn is_minecraft_window_visible() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let script = r#"$p = Get-Process java,javaw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -ne '' }; if ($p) { exit 0 } else { exit 1 }"#;
-
-        return std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let script = r#"tell application "System Events"
-set mcProcs to (every process whose ((name contains "Minecraft") or (name contains "java")))
-repeat with p in mcProcs
-    try
-        if (count of windows of p) > 0 then
-            return true
-        end if
-    on error
-        try
-            if frontmost of p is true then
-                return true
-            end if
-        end try
-    end try
-end repeat
-return false
-end tell"#;
-
-        return std::process::Command::new("osascript")
-            .args(["-e", script])
-            .output()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .eq_ignore_ascii_case("true")
-            })
-            .unwrap_or(false);
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(output) = std::process::Command::new("wmctrl").arg("-lx").output() {
-            if output.status.success() {
-                let windows = String::from_utf8_lossy(&output.stdout).to_lowercase();
-                return windows.contains("minecraft") || windows.contains("java");
-            }
-        }
-        return false;
     }
 }
 
@@ -2381,75 +2194,6 @@ async fn uninstall_dragon(version_id: String, state: State<'_, AppState>) -> Res
         std::fs::remove_dir_all(&version_dir).map_err(|e| e.to_string())?;
     }
     Ok(())
-}
-
-#[tauri::command]
-async fn install_dragon_mod(
-    version_id: String,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let launcher = state.launcher.lock().await;
-    launcher
-        .install_dragon_mod(&version_id, |progress, status| {
-            let _ = window.emit(
-                "install-progress",
-                serde_json::json!({
-                    "progress": progress,
-                    "status": status
-                }),
-            );
-        })
-        .await
-}
-
-#[tauri::command]
-async fn update_dragon_mod(
-    version_id: String,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-) -> Result<bool, String> {
-    let launcher = state.launcher.lock().await;
-    launcher
-        .update_dragon_mod(&version_id, |_progress, status| {
-            let _ = window.emit(
-                "install-progress",
-                serde_json::json!({
-                    "progress": 0.5,
-                    "status": status
-                }),
-            );
-        })
-        .await
-}
-
-#[tauri::command]
-async fn verify_dragon_mod(
-    version_id: String,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-) -> Result<bool, String> {
-    let launcher = state.launcher.lock().await;
-    launcher
-        .verify_dragon_mod(&version_id, |progress, status| {
-            let _ = window.emit(
-                "install-progress",
-                serde_json::json!({
-                    "progress": progress,
-                    "status": status
-                }),
-            );
-        })
-        .await
-}
-
-#[tauri::command]
-async fn is_dragon_mod_installed(
-    version_id: String,
-    state: State<'_, AppState>,
-) -> Result<bool, String> {
-    let launcher = state.launcher.lock().await;
-    Ok(launcher.is_dragon_mod_installed(&version_id))
 }
 
 #[tauri::command]
@@ -6573,14 +6317,7 @@ fn main() {
             get_installed_dragon_versions,
             install_dragon,
             uninstall_dragon,
-            install_dragon_mod,
-            update_dragon_mod,
-            verify_dragon_mod,
-            is_dragon_mod_installed,
             copy_local_mod,
-            // Dragon Client updater commands
-            minecraft::dragon_updater::check_dragon_client_update,
-            minecraft::dragon_updater::update_dragon_client_command,
             // Bedrock Edition commands
             get_bedrock_versions,
             get_installed_bedrock_versions,

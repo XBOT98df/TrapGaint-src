@@ -312,8 +312,7 @@ impl super::MinecraftLauncher {
                         // Skip only when the existing jar is structurally valid
                         // (Fabric libs carry no hashes) — reusing a truncated jar
                         // from an interrupted first install crashes the loader.
-                        if lib_path.exists()
-                            && super::downloader::existing_file_ok(&lib_path, None)
+                        if lib_path.exists() && super::downloader::existing_file_ok(&lib_path, None)
                         {
                             continue;
                         }

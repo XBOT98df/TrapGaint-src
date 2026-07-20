@@ -305,8 +305,7 @@ impl super::MinecraftLauncher {
                         // Skip only when the existing jar passes structural validation
                         // (Quilt libs carry no hashes) — reusing a truncated jar from
                         // an interrupted first install crashes the loader on Windows.
-                        if lib_path.exists()
-                            && super::downloader::existing_file_ok(&lib_path, None)
+                        if lib_path.exists() && super::downloader::existing_file_ok(&lib_path, None)
                         {
                             continue;
                         }

@@ -582,35 +582,60 @@ impl super::MinecraftLauncher {
         fs::create_dir_all(&agent_dir)
             .map_err(|e| format!("Failed to create agent directory: {}", e))?;
 
-        let mut candidates: Vec<PathBuf> = vec![
-            PathBuf::from("dragon-skins-agent/target/dragon-skins-agent.jar"),
-            PathBuf::from("dragon-skins-agent/target/dragon-skins-agent-1.0.0.jar"),
-            PathBuf::from("src-tauri/resources/dragon-skins-agent.jar"),
-            PathBuf::from("resources/dragon-skins-agent.jar"),
-        ];
+        let mut candidates: Vec<PathBuf> = Vec::new();
 
         if let Ok(current_exe) = std::env::current_exe() {
             if let Some(exe_dir) = current_exe.parent() {
-                // Windows/Linux packaged apps usually place resources next to the executable.
-                candidates.push(exe_dir.join("resources/dragon-skins-agent.jar"));
-                candidates.push(exe_dir.join("resources").join("dragon-skins-agent.jar"));
-                candidates.push(exe_dir.join("dragon-skins-agent.jar"));
-                candidates.push(exe_dir.join("../resources/dragon-skins-agent.jar"));
-                candidates.push(exe_dir.join("../resources").join("dragon-skins-agent.jar"));
-
-                // macOS app bundle resource paths.
-                candidates.push(exe_dir.join("../Resources/dragon-skins-agent.jar"));
+                // Prefer the packaged copy. Local build outputs are fallbacks so
+                // an old valid target JAR cannot mask a newer application resource.
                 candidates.push(exe_dir.join("../Resources/resources/dragon-skins-agent.jar"));
+                candidates.push(exe_dir.join("../Resources/dragon-skins-agent.jar"));
                 candidates
                     .push(exe_dir.join("../Resources/src-tauri/resources/dragon-skins-agent.jar"));
+                candidates.push(exe_dir.join("resources/dragon-skins-agent.jar"));
+                candidates.push(exe_dir.join("dragon-skins-agent.jar"));
+                candidates.push(exe_dir.join("../resources/dragon-skins-agent.jar"));
             }
         }
 
+        candidates.extend([
+            PathBuf::from("src-tauri/resources/dragon-skins-agent.jar"),
+            PathBuf::from("resources/dragon-skins-agent.jar"),
+            PathBuf::from("dragon-skins-agent/target/dragon-skins-agent.jar"),
+            PathBuf::from("dragon-skins-agent/target/dragon-skins-agent-1.0.0.jar"),
+        ]);
+
+        let mut candidate_errors = Vec::new();
         for candidate in candidates {
-            if !candidate.exists() {
+            if !candidate.is_file() {
                 continue;
             }
-            return Self::sync_agent_file(&candidate, &agent_path);
+            match Self::sync_agent_file(&candidate, &agent_path) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    println!(
+                        "[DragonSkins] Rejected agent candidate '{}': {}",
+                        candidate.display(),
+                        error
+                    );
+                    candidate_errors.push(error);
+                }
+            }
+        }
+
+        match Self::validate_agent_jar(&agent_path, super::SKINS_AGENT_PREMAIN) {
+            Ok(()) => {
+                println!(
+                    "[DragonSkins] Reusing validated installed agent: {}",
+                    agent_path.display()
+                );
+                return Ok(());
+            }
+            Err(error) if agent_path.exists() => {
+                candidate_errors.push(format!("Invalid installed agent: {}", error));
+                let _ = fs::remove_file(&agent_path);
+            }
+            Err(_) => {}
         }
 
         let project_dir = PathBuf::from("dragon-skins-agent");
@@ -642,8 +667,18 @@ impl super::MinecraftLauncher {
                         }
                     }
                     built_candidates.sort();
-                    if let Some(built_agent) = built_candidates.into_iter().next() {
-                        return Self::sync_agent_file(&built_agent, &agent_path);
+                    for built_agent in built_candidates {
+                        match Self::sync_agent_file(&built_agent, &agent_path) {
+                            Ok(()) => return Ok(()),
+                            Err(error) => {
+                                println!(
+                                    "[DragonSkins] Rejected built agent '{}': {}",
+                                    built_agent.display(),
+                                    error
+                                );
+                                candidate_errors.push(error);
+                            }
+                        }
                     }
                 }
                 Ok(output) => {
@@ -659,62 +694,43 @@ impl super::MinecraftLauncher {
             }
         }
 
-        Err(
-            "Agent JAR not found and auto-build failed (expected dragon-skins-agent project)."
-                .to_string(),
-        )
+        let detail = candidate_errors
+            .last()
+            .map(|error| format!(" Last validation error: {}", error))
+            .unwrap_or_default();
+        Err(format!(
+            "Agent JAR not found and auto-build failed (expected dragon-skins-agent project).{}",
+            detail
+        ))
     }
 
     fn sync_agent_file(
         source: &std::path::Path,
         destination: &std::path::Path,
     ) -> Result<(), String> {
-        let needs_update = if destination.exists() {
-            !Self::files_are_identical(source, destination)?
-        } else {
-            true
-        };
+        Self::validate_agent_jar(source, super::SKINS_AGENT_PREMAIN)?;
+        let changed = Self::copy_bundled_file_if_changed(source, destination).map_err(|error| {
+            format!(
+                "Failed to atomically install agent JAR '{}' to '{}': {}",
+                source.display(),
+                destination.display(),
+                error
+            )
+        })?;
+        Self::validate_agent_jar(destination, super::SKINS_AGENT_PREMAIN)?;
 
-        if !needs_update {
+        if changed {
+            println!(
+                "[DragonSkins] Agent installed/updated from '{}'",
+                source.display()
+            );
+        } else {
             println!(
                 "[DragonSkins] Agent already up to date: {}",
                 destination.display()
             );
-            return Ok(());
         }
-
-        fs::copy(source, destination).map_err(|e| {
-            format!(
-                "Failed to copy agent JAR '{}' to '{}': {}",
-                source.display(),
-                destination.display(),
-                e
-            )
-        })?;
-
-        println!(
-            "[DragonSkins] Agent installed/updated from '{}'",
-            source.display()
-        );
         Ok(())
-    }
-
-    fn files_are_identical(a: &std::path::Path, b: &std::path::Path) -> Result<bool, String> {
-        let meta_a = fs::metadata(a)
-            .map_err(|e| format!("Failed to read metadata for '{}': {}", a.display(), e))?;
-        let meta_b = fs::metadata(b)
-            .map_err(|e| format!("Failed to read metadata for '{}': {}", b.display(), e))?;
-
-        if meta_a.len() != meta_b.len() {
-            return Ok(false);
-        }
-
-        let content_a =
-            fs::read(a).map_err(|e| format!("Failed to read file '{}': {}", a.display(), e))?;
-        let content_b =
-            fs::read(b).map_err(|e| format!("Failed to read file '{}': {}", b.display(), e))?;
-
-        Ok(content_a == content_b)
     }
 
     /// Install Dragon Skins mod to a Fabric/Forge/Quilt instance

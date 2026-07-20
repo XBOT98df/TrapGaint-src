@@ -1,0 +1,4 @@
+Manifest-Version: 1.0
+Premain-Class: org.trapgaint.nametag.NametagAgentLoader
+Agent-Class: org.trapgaint.nametag.NametagAgentLoader
+Can-Retransform-Classes: true

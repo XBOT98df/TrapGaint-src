@@ -2,8 +2,6 @@ pub mod auth;
 pub mod bedrock;
 pub mod downloader;
 pub mod dragon;
-pub mod dragon_mod_installer;
-pub mod dragon_updater;
 pub mod dragonauth;
 pub mod dragonskins;
 pub mod dragonskins_installer;
@@ -44,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -55,14 +53,63 @@ enum JavaArchitecture {
     Unknown,
 }
 
+#[cfg(test)]
+mod agent_wiring_tests {
+    use super::{client_agent_needs_game_classpath, MinecraftLauncher};
+
+    #[test]
+    fn extracts_base_version_from_supported_loader_ids() {
+        let cases = [
+            ("1.20.1", "1.20.1"),
+            ("1.20.1-forge-47.2.0", "1.20.1"),
+            ("forge-1.20.1-47.2.0", "1.20.1"),
+            ("fabric-loader-0.19.3-1.21.11", "1.21.11"),
+            ("quilt-loader-0.30.0-beta.8-26.1.2", "26.1.2"),
+            ("lapetus-12.0.0-alpha.8-1.21.11", "1.21.11"),
+            ("dragon-1.14.4", "1.14.4"),
+            ("fabulously-optimized-1.21.11", "1.21.11"),
+        ];
+
+        for (version_id, expected) in cases {
+            assert_eq!(
+                MinecraftLauncher::extract_base_minecraft_version(version_id),
+                expected,
+                "wrong base version for {version_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn exposes_client_agent_to_knot_runtimes() {
+        assert!(client_agent_needs_game_classpath(true, true, false));
+        assert!(client_agent_needs_game_classpath(true, false, true));
+        assert!(!client_agent_needs_game_classpath(true, false, false));
+        assert!(!client_agent_needs_game_classpath(false, true, true));
+    }
+}
+
 static TEXTURES_SIGNING_KEY_CACHE: OnceLock<Mutex<Option<(RsaPrivateKey, String)>>> =
     OnceLock::new();
 static OFFLINE_CERT_CACHE: OnceLock<
     Mutex<HashMap<String, (serde_json::Value, serde_json::Value, i64)>>,
 > = OnceLock::new();
 static JAVA_COMPAT_CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+static JAVA_ARCH_CACHE: OnceLock<Mutex<HashMap<String, JavaArchitecture>>> = OnceLock::new();
 const DEFAULT_GAME_WINDOW_WIDTH: u32 = 1700;
 const DEFAULT_GAME_WINDOW_HEIGHT: u32 = 900;
+const CLIENT_AGENT_PREMAIN: &str = "org.trapgaint.client.agent.ClientAgentLoader";
+const CURSOR_AGENT_PREMAIN: &str = "org.lwjgl.dragon.cursor.CursorAgentLoader";
+const NAMETAG_AGENT_PREMAIN: &str = "org.trapgaint.nametag.NametagAgentLoader";
+const PANORAMA_AGENT_PREMAIN: &str = "org.lwjgl.dragon.panorama.AgentLoader";
+const SKINS_AGENT_PREMAIN: &str = "com.dragonclient.agent.DragonSkinsAgent";
+
+fn client_agent_needs_game_classpath(
+    is_client_loader: bool,
+    is_fabric_runtime: bool,
+    is_quilt_runtime: bool,
+) -> bool {
+    is_client_loader && (is_fabric_runtime || is_quilt_runtime)
+}
 
 fn run_output_hidden(cmd: &mut Command) -> std::io::Result<std::process::Output> {
     #[cfg(target_os = "windows")]
@@ -128,14 +175,15 @@ pub struct LaunchOptions {
     pub java_path: Option<String>,
     pub oder_id: Option<String>,
     pub tier: Option<String>,
-    pub prefer_local_dragon_mod: bool,
     pub is_offline: bool,
     pub skin_username: Option<String>,
+    pub nametag_id: Option<String>,
     pub cursor_image_base64: Option<String>,
     pub pointer_image_base64: Option<String>,
     pub cursor_agent_jar_path: Option<String>,
     pub panorama_agent_jar_path: Option<String>,
     pub client_agent_jar_path: Option<String>,
+    pub nametag_agent_jar_path: Option<String>,
     pub loader_type: Option<String>,
 }
 
@@ -583,15 +631,18 @@ impl MinecraftLauncher {
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn version_requires_x86_java_runtime(&self, version_id: &str) -> bool {
-        let mods_dir = self.game_dir.join("instances").join(version_id).join("mods");
+        let mods_dir = self
+            .game_dir
+            .join("instances")
+            .join(version_id)
+            .join("mods");
         let Ok(entries) = std::fs::read_dir(mods_dir) else {
             return false;
         };
 
         entries.filter_map(Result::ok).any(|entry| {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            name.ends_with(".jar")
-                && (name.contains("physics-mod") || name.contains("physicsmod"))
+            name.ends_with(".jar") && (name.contains("physics-mod") || name.contains("physicsmod"))
         })
     }
 
@@ -652,6 +703,13 @@ impl MinecraftLauncher {
 
     #[cfg(target_os = "macos")]
     fn detect_java_architecture(java_path: &str) -> JavaArchitecture {
+        let cache = JAVA_ARCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(cache_guard) = cache.lock() {
+            if let Some(cached) = cache_guard.get(java_path) {
+                return *cached;
+            }
+        }
+
         let runtime_output = Command::new(java_path)
             .args(["-XshowSettings:properties", "-version"])
             .output()
@@ -664,25 +722,35 @@ impl MinecraftLauncher {
             runtime_text.push_str(&String::from_utf8_lossy(&output.stderr));
         }
         let runtime_text = runtime_text.to_ascii_lowercase();
-        if runtime_text.contains("os.arch = aarch64") || runtime_text.contains("os.arch = arm64") {
-            return JavaArchitecture::Arm64;
-        }
-        if runtime_text.contains("os.arch = x86_64") || runtime_text.contains("os.arch = amd64") {
-            return JavaArchitecture::X86_64;
+        let detected = if runtime_text.contains("os.arch = aarch64")
+            || runtime_text.contains("os.arch = arm64")
+        {
+            JavaArchitecture::Arm64
+        } else if runtime_text.contains("os.arch = x86_64")
+            || runtime_text.contains("os.arch = amd64")
+        {
+            JavaArchitecture::X86_64
+        } else {
+            let file_output = Command::new("file").arg(java_path).output().ok();
+            if let Some(output) = file_output {
+                let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+                if text.contains("arm64") {
+                    JavaArchitecture::Arm64
+                } else if text.contains("x86_64") {
+                    JavaArchitecture::X86_64
+                } else {
+                    JavaArchitecture::Unknown
+                }
+            } else {
+                JavaArchitecture::Unknown
+            }
+        };
+
+        if let Ok(mut cache_guard) = cache.lock() {
+            cache_guard.insert(java_path.to_string(), detected);
         }
 
-        let file_output = Command::new("file").arg(java_path).output().ok();
-        if let Some(output) = file_output {
-            let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
-            if text.contains("arm64") {
-                return JavaArchitecture::Arm64;
-            }
-            if text.contains("x86_64") {
-                return JavaArchitecture::X86_64;
-            }
-        }
-
-        JavaArchitecture::Unknown
+        detected
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1113,9 +1181,23 @@ impl MinecraftLauncher {
         // - "quilt-loader-0.30.0-beta.0-1.21.11" (quilt)
         // - "lapetus-12.0.0-alpha.8-1.21.11" (lapetus)
         // - "fabulously-optimized-1.21.11" (modpack)
-        if version_id.starts_with("fabric-loader-")
-            || version_id.starts_with("quilt-loader-")
-            || version_id.starts_with("lapetus-")
+        let normalized_id = version_id.to_ascii_lowercase();
+
+        if let Some(rest) = normalized_id.strip_prefix("forge-") {
+            let candidate = rest.split('-').next().unwrap_or("");
+            if !candidate.is_empty()
+                && candidate.contains('.')
+                && candidate
+                    .chars()
+                    .all(|character| character.is_ascii_digit() || character == '.')
+            {
+                return candidate.to_string();
+            }
+        }
+
+        if normalized_id.starts_with("fabric-loader-")
+            || normalized_id.starts_with("quilt-loader-")
+            || normalized_id.starts_with("lapetus-")
         {
             // Fabric/Quilt/Lapetus format: MC version is at the end after the last dash
             version_id
@@ -1174,24 +1256,28 @@ impl MinecraftLauncher {
 
     fn build_launch_display_name(version_id: &str) -> String {
         let mc_version = Self::extract_base_minecraft_version(version_id);
+        let normalized_id = version_id.to_ascii_lowercase();
 
-        if version_id.starts_with("dragon-") {
+        if normalized_id.starts_with("dragon-") {
             format!("Dragon {}", mc_version)
-        } else if version_id.starts_with("fabric-loader-") {
+        } else if normalized_id.starts_with("fabric-loader-") {
             format!("Fabric {}", mc_version)
-        } else if version_id.starts_with("quilt-loader-") {
+        } else if normalized_id.starts_with("quilt-loader-") {
             format!("Quilt {}", mc_version)
-        } else if version_id.starts_with("lapetus-") {
+        } else if normalized_id.starts_with("lapetus-") {
             format!("Lapetus {}", mc_version)
-        } else if version_id.contains("forge") {
+        } else if normalized_id.contains("forge") {
             format!("Forge {}", mc_version)
         } else {
             format!("Minecraft {}", mc_version)
         }
     }
 
-    fn build_launch_version_type(version_id: &str) -> String {
-        Self::build_launch_display_name(version_id)
+    fn build_launch_version_type(_version_id: &str) -> String {
+        // Vanilla renders a persistent "Minecraft <ver>/<versionType>" watermark
+        // bottom-left in-game whenever versionType != "release". The display name
+        // belongs in --version (F3 screen), never here.
+        "release".to_string()
     }
 
     fn upsert_game_arg(args: &mut Vec<String>, key: &str, value: impl Into<String>) {
@@ -3059,7 +3145,10 @@ impl MinecraftLauncher {
             .await;
 
             if failed > 0 {
-                let err_msg = format!("Failed to download {} libraries. Please check your internet connection.", failed);
+                let err_msg = format!(
+                    "Failed to download {} libraries. Please check your internet connection.",
+                    failed
+                );
                 eprintln!("Error: {}", err_msg);
                 return Err(err_msg);
             }
@@ -3361,7 +3450,9 @@ impl MinecraftLauncher {
             if let Some(id) = asset_index["id"].as_str() {
                 let index_path = self.assets_dir.join("indexes").join(format!("{}.json", id));
                 if let Ok(index_content) = std::fs::read_to_string(&index_path) {
-                    if let Ok(index_json) = serde_json::from_str::<serde_json::Value>(&index_content) {
+                    if let Ok(index_json) =
+                        serde_json::from_str::<serde_json::Value>(&index_content)
+                    {
                         if let Some(objects) = index_json["objects"].as_object() {
                             let objects_dir = self.assets_dir.join("objects");
                             let (_, failed_verify) = downloader::download_assets_parallel(
@@ -3371,7 +3462,8 @@ impl MinecraftLauncher {
                                 1.0,
                                 0.0,
                                 "Verifying installation",
-                            ).await;
+                            )
+                            .await;
 
                             if failed_verify > 0 {
                                 let err_msg = format!("Verification failed: {} files missing or corrupted. Please try again.", failed_verify);
@@ -3516,7 +3608,15 @@ impl MinecraftLauncher {
                         match client.get(url).send().await {
                             Ok(response) if response.status().is_success() => {
                                 if let Ok(bytes) = response.bytes().await {
-                                    let tmp_path = lib_path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().to_string().replace("-", "").chars().take(8).collect::<String>()));
+                                    let tmp_path = lib_path.with_extension(format!(
+                                        "tmp.{}",
+                                        uuid::Uuid::new_v4()
+                                            .to_string()
+                                            .replace("-", "")
+                                            .chars()
+                                            .take(8)
+                                            .collect::<String>()
+                                    ));
                                     if std::fs::write(&tmp_path, &bytes).is_ok() {
                                         let _ = std::fs::rename(&tmp_path, &lib_path);
                                         // Validate the downloaded file
@@ -3626,7 +3726,15 @@ impl MinecraftLauncher {
                                 match client.get(&url).send().await {
                                     Ok(response) if response.status().is_success() => {
                                         if let Ok(bytes) = response.bytes().await {
-                                            let tmp_path = lib_path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().to_string().replace("-", "").chars().take(8).collect::<String>()));
+                                            let tmp_path = lib_path.with_extension(format!(
+                                                "tmp.{}",
+                                                uuid::Uuid::new_v4()
+                                                    .to_string()
+                                                    .replace("-", "")
+                                                    .chars()
+                                                    .take(8)
+                                                    .collect::<String>()
+                                            ));
                                             if std::fs::write(&tmp_path, &bytes).is_ok() {
                                                 let _ = std::fs::rename(&tmp_path, &lib_path);
                                                 // Validate the downloaded file
@@ -3690,6 +3798,210 @@ impl MinecraftLauncher {
     async fn download_file(&self, url: &str, path: &PathBuf) -> Result<(), String> {
         let client = downloader::create_client();
         downloader::download_file_with_client(&client, url, path, None).await
+    }
+
+    fn copy_bundled_file_if_changed(source: &Path, destination: &Path) -> std::io::Result<bool> {
+        fn files_are_identical(left: &Path, right: &Path) -> std::io::Result<bool> {
+            let left_metadata = std::fs::metadata(left)?;
+            let right_metadata = std::fs::metadata(right)?;
+            if !left_metadata.is_file()
+                || !right_metadata.is_file()
+                || left_metadata.len() != right_metadata.len()
+            {
+                return Ok(false);
+            }
+
+            let mut left_file = std::io::BufReader::new(std::fs::File::open(left)?);
+            let mut right_file = std::io::BufReader::new(std::fs::File::open(right)?);
+            let mut left_buffer = [0u8; 64 * 1024];
+            let mut right_buffer = [0u8; 64 * 1024];
+
+            loop {
+                let left_read = left_file.read(&mut left_buffer)?;
+                let right_read = right_file.read(&mut right_buffer)?;
+                if left_read != right_read || left_buffer[..left_read] != right_buffer[..right_read]
+                {
+                    return Ok(false);
+                }
+                if left_read == 0 {
+                    return Ok(true);
+                }
+            }
+        }
+
+        if destination.exists() && files_are_identical(source, destination)? {
+            return Ok(false);
+        }
+
+        let destination_parent = destination.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "agent destination has no parent directory",
+            )
+        })?;
+        std::fs::create_dir_all(destination_parent)?;
+
+        let destination_name = destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("agent.jar");
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let temporary = destination_parent.join(format!(
+            ".{}.tmp-{}-{}",
+            destination_name,
+            std::process::id(),
+            nonce
+        ));
+
+        let copy_result = (|| -> std::io::Result<()> {
+            let mut input = std::fs::File::open(source)?;
+            let mut output = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temporary)?;
+            std::io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+            drop(output);
+
+            #[cfg(target_os = "windows")]
+            if destination.exists() {
+                std::fs::remove_file(destination)?;
+            }
+
+            std::fs::rename(&temporary, destination)?;
+            Ok(())
+        })();
+
+        if let Err(error) = copy_result {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+
+        let _ = std::fs::remove_file(destination.with_extension("jar.source-stamp"));
+        Ok(true)
+    }
+
+    fn validate_agent_jar(path: &Path, expected_premain: &str) -> Result<(), String> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| format!("could not read {}: {}", path.display(), error))?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(format!("{} is not a non-empty file", path.display()));
+        }
+
+        let file = std::fs::File::open(path)
+            .map_err(|error| format!("could not open {}: {}", path.display(), error))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|error| format!("{} is not a valid JAR: {}", path.display(), error))?;
+
+        let manifest = {
+            let mut entry = archive.by_name("META-INF/MANIFEST.MF").map_err(|error| {
+                format!(
+                    "{} has no readable agent manifest: {}",
+                    path.display(),
+                    error
+                )
+            })?;
+            let mut contents = String::new();
+            entry.read_to_string(&mut contents).map_err(|error| {
+                format!("could not read manifest from {}: {}", path.display(), error)
+            })?;
+            contents
+        };
+
+        let premain = manifest.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("Premain-Class")
+                .then(|| value.trim())
+        });
+        if premain != Some(expected_premain) {
+            return Err(format!(
+                "{} declares Premain-Class {:?}, expected {}",
+                path.display(),
+                premain,
+                expected_premain
+            ));
+        }
+
+        let premain_entry = format!("{}.class", expected_premain.replace('.', "/"));
+        if archive.by_name(&premain_entry).is_err() {
+            return Err(format!(
+                "{} is missing premain class {}",
+                path.display(),
+                premain_entry
+            ));
+        }
+
+        Ok(())
+    }
+
+    fn sync_agent_from_candidates(
+        candidates: &[PathBuf],
+        destination: &Path,
+        expected_premain: &str,
+    ) -> (Option<(PathBuf, bool)>, Vec<String>) {
+        let mut errors = Vec::new();
+
+        for candidate in candidates {
+            if !candidate.is_file() {
+                continue;
+            }
+
+            if let Err(error) = Self::validate_agent_jar(candidate, expected_premain) {
+                errors.push(format!("Rejected {}: {}", candidate.display(), error));
+                continue;
+            }
+
+            match Self::copy_bundled_file_if_changed(candidate, destination) {
+                Ok(changed) => match Self::validate_agent_jar(destination, expected_premain) {
+                    Ok(()) => return (Some((candidate.clone(), changed)), errors),
+                    Err(error) => {
+                        errors.push(format!(
+                            "Copied agent from {} failed validation: {}",
+                            candidate.display(),
+                            error
+                        ));
+                        let _ = std::fs::remove_file(destination);
+                    }
+                },
+                Err(error) => {
+                    errors.push(format!(
+                        "Failed to copy agent from {}: {}",
+                        candidate.display(),
+                        error
+                    ));
+                }
+            }
+        }
+
+        (None, errors)
+    }
+
+    fn validated_agent_destination(
+        destination: &Path,
+        expected_premain: &str,
+    ) -> Result<bool, String> {
+        if !destination.exists() {
+            return Ok(false);
+        }
+
+        match Self::validate_agent_jar(destination, expected_premain) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                let remove_error = std::fs::remove_file(destination).err();
+                if let Some(remove_error) = remove_error {
+                    Err(format!(
+                        "{}; also failed to remove invalid destination: {}",
+                        error, remove_error
+                    ))
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     pub async fn launch<F>(&self, options: &LaunchOptions, log_callback: F) -> Result<(), String>
@@ -4068,39 +4380,29 @@ impl MinecraftLauncher {
             log_callback(format!("[INFO] Mods directory: {}", mods_dir.display()));
         }
 
-        // For Dragon versions, check for mod updates before launch
+        // Dragon versions: the old Dragon Client mod jar is retired — everything it
+        // did is now handled by the injected agents (client/cursor/panorama/skins).
+        // Sweep any leftover jars from earlier installs so they never load again.
         if options.version_id.starts_with("dragon-") {
-            if options.prefer_local_dragon_mod {
-                log_callback("[INFO] Using local Dragon Client jar for this launch".to_string());
-            } else {
-                log_callback("[INFO] Checking Dragon Client mod...".to_string());
-
-                let instance_dir = self.game_dir.join("instances").join(&options.version_id);
-                let mods_dir = instance_dir.join("mods");
-
-                // Create mods directory if it doesn't exist
-                std::fs::create_dir_all(&mods_dir)
-                    .map_err(|e| format!("Failed to create mods directory: {}", e))?;
-
-                // Check for updates and install/update if needed
-                match self
-                    .update_dragon_mod(&options.version_id, |_progress, status| {
-                        log_callback(format!("[Dragon Mod] {}", status));
-                    })
-                    .await
-                {
-                    Ok(updated) => {
-                        if updated {
-                            log_callback(
-                                "[INFO] Dragon Client mod updated to latest version!".to_string(),
-                            );
-                        } else {
-                            log_callback("[INFO] Dragon Client mod is up to date!".to_string());
+            let mods_dir = self
+                .game_dir
+                .join("instances")
+                .join(&options.version_id)
+                .join("mods");
+            if let Ok(entries) = std::fs::read_dir(&mods_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if name.starts_with("dragon-client") && name.ends_with(".jar") {
+                        match std::fs::remove_file(entry.path()) {
+                            Ok(_) => log_callback(format!(
+                                "[INFO] Removed retired Dragon Client mod jar: {}",
+                                name
+                            )),
+                            Err(e) => log_callback(format!(
+                                "[WARN] Could not remove old mod jar {}: {}",
+                                name, e
+                            )),
                         }
-                    }
-                    Err(e) => {
-                        log_callback(format!("[WARN] Could not check for mod updates: {}", e));
-                        // Continue anyway - mod might already be installed
                     }
                 }
             }
@@ -4203,24 +4505,30 @@ impl MinecraftLauncher {
 
         // Determine the actual MC version for natives (Fabric versions inherit from vanilla)
         let inherits_from_early = version_json["inheritsFrom"].as_str();
+        let version_id_lower = options.version_id.to_ascii_lowercase();
         let natives_mc_version = if let Some(parent_version) = inherits_from_early {
             // For Fabric: fabric-loader-{loader}-{mc_version} -> mc_version
-            if parent_version.starts_with("fabric-loader-")
-                || parent_version.starts_with("quilt-loader-")
+            let parent_lower = parent_version.to_ascii_lowercase();
+            if parent_lower.starts_with("fabric-loader-")
+                || parent_lower.starts_with("quilt-loader-")
             {
-                parent_version.rsplit('-').next().unwrap_or(parent_version)
-            } else {
                 parent_version
+                    .rsplit('-')
+                    .next()
+                    .unwrap_or(parent_version)
+                    .to_string()
+            } else {
+                parent_version.to_string()
             }
-        } else if options.version_id.starts_with("fabric-loader-") {
-            // Direct Fabric version: fabric-loader-{loader}-{mc_version}
-            options
-                .version_id
-                .rsplit('-')
-                .next()
-                .unwrap_or(&options.version_id)
+        } else if version_id_lower.starts_with("fabric-loader-")
+            || version_id_lower.starts_with("quilt-loader-")
+            || version_id_lower.starts_with("lapetus-")
+            || version_id_lower.starts_with("dragon-")
+            || version_id_lower.contains("forge")
+        {
+            Self::extract_base_minecraft_version(&options.version_id)
         } else {
-            &options.version_id
+            options.version_id.clone()
         };
 
         log_callback(format!(
@@ -4248,14 +4556,15 @@ impl MinecraftLauncher {
         } else {
             Self::detect_java_architecture(&java_hint_path)
         };
-        if let Some(preferred_arch) = self.preferred_java_arch_for_launch_version(&options.version_id)
+        if let Some(preferred_arch) =
+            self.preferred_java_arch_for_launch_version(&options.version_id)
         {
             java_hint_arch = preferred_arch;
         }
         let prefer_arm64_macos_natives = Self::should_prefer_arm64_macos_natives(java_hint_arch);
 
         // Check if natives directory exists and has required files (use vanilla MC version for modded)
-        let version_natives_dir = self.natives_dir.join(natives_mc_version);
+        let version_natives_dir = self.natives_dir.join(&natives_mc_version);
         let natives_exist =
             version_natives_dir.exists() && Self::has_any_natives(&version_natives_dir);
         let openal_present =
@@ -4286,11 +4595,11 @@ impl MinecraftLauncher {
             // For Fabric/modded versions, we need to get natives from the vanilla JSON
             // Load vanilla JSON if this is a modded version
             let natives_json: serde_json::Value = if inherits_from_early.is_some()
-                || options.version_id.starts_with("fabric-loader-")
+                || version_id_lower.starts_with("fabric-loader-")
             {
                 let vanilla_json_path = self
                     .versions_dir
-                    .join(natives_mc_version)
+                    .join(&natives_mc_version)
                     .join(format!("{}.json", natives_mc_version));
                 if vanilla_json_path.exists() {
                     let vanilla_content = std::fs::read_to_string(&vanilla_json_path)
@@ -4303,7 +4612,7 @@ impl MinecraftLauncher {
                         vanilla_json_path.display()
                     ));
                     // Try to install vanilla MC
-                    self.install_version(natives_mc_version, |p, msg| {
+                    self.install_version(&natives_mc_version, |p, msg| {
                         log_callback(format!("[Vanilla Install] {:.0}% - {}", p * 100.0, msg));
                     })
                     .await?;
@@ -4550,9 +4859,9 @@ impl MinecraftLauncher {
         // Check if this is a modded version that inherits from vanilla
         let inherits_from = version_json["inheritsFrom"].as_str();
         let is_modded = inherits_from.is_some()
-            || options.version_id.contains("forge")
-            || options.version_id.contains("fabric")
-            || options.version_id.contains("quilt")
+            || version_id_lower.contains("forge")
+            || version_id_lower.contains("fabric")
+            || version_id_lower.contains("quilt")
             || options.version_id.contains("lapetus");
 
         // Load parent version JSON if this is a modded version
@@ -4686,16 +4995,10 @@ impl MinecraftLauncher {
                 }
             } else {
                 // Try to extract parent version from version ID (e.g., "1.17.1-forge-37.1.1" -> "1.17.1")
-                let parent_version = options
-                    .version_id
-                    .split("-forge")
-                    .next()
-                    .or_else(|| options.version_id.split("-fabric").next())
-                    .or_else(|| options.version_id.split("-quilt").next())
-                    .unwrap_or(&options.version_id);
+                let parent_version = Self::extract_base_minecraft_version(&options.version_id);
                 let parent_jar = self
                     .versions_dir
-                    .join(parent_version)
+                    .join(&parent_version)
                     .join(format!("{}.jar", parent_version));
                 if parent_jar.exists() {
                     parent_jar
@@ -4722,7 +5025,7 @@ impl MinecraftLauncher {
         };
 
         // Use the natives_mc_version we determined earlier for consistency
-        let mc_version_for_natives = natives_mc_version;
+        let mc_version_for_natives = natives_mc_version.as_str();
 
         log_callback("[INFO] Finding Java installation...".to_string());
 
@@ -4746,7 +5049,7 @@ impl MinecraftLauncher {
         }
 
         // Check if this is old Forge (pre-1.13) which requires Java 8
-        let is_old_forge = options.version_id.contains("forge") && {
+        let is_old_forge = version_id_lower.contains("forge") && {
             let mc_version = mc_version_for_java;
             let parts: Vec<&str> = mc_version.split('.').collect();
             if parts.len() >= 2 {
@@ -5027,18 +5330,16 @@ impl MinecraftLauncher {
         let mc_version_str = inherits_from.unwrap_or(&options.version_id);
         #[cfg(target_os = "macos")]
         let (use_patched_lwjgl, lwjgl_patch_version) = {
-            let needs_patch = Self::detect_lwjgl_version(effective_version_json) == 3
-                && {
-                    let mc_version = Self::extract_base_minecraft_version(mc_version_str);
-                    let (major_version, minor_version, _) =
-                        Self::parse_mc_version_numbers(&mc_version);
-                    let needs_patch = major_version == 1 && minor_version < 19;
-                    println!(
-                        "[LWJGL] MC version: {}, parsed: {}.{}, needs patch: {}",
-                        mc_version, major_version, minor_version, needs_patch
-                    );
-                    needs_patch
-                };
+            let needs_patch = Self::detect_lwjgl_version(effective_version_json) == 3 && {
+                let mc_version = Self::extract_base_minecraft_version(mc_version_str);
+                let (major_version, minor_version, _) = Self::parse_mc_version_numbers(&mc_version);
+                let needs_patch = major_version == 1 && minor_version < 19;
+                println!(
+                    "[LWJGL] MC version: {}, parsed: {}.{}, needs patch: {}",
+                    mc_version, major_version, minor_version, needs_patch
+                );
+                needs_patch
+            };
             println!(
                 "[LWJGL] use_patched_lwjgl: {}, version: {}",
                 needs_patch,
@@ -5055,9 +5356,10 @@ impl MinecraftLauncher {
         #[cfg(target_os = "macos")]
         {
             if use_patched_lwjgl && !prefer_arm64_macos_natives {
-                log_callback("[INFO] Patching LWJGL x86_64 natives for macOS compatibility...".to_string());
-                self.patch_lwjgl3_x86_natives(&version_natives_dir)
-                    .await?;
+                log_callback(
+                    "[INFO] Patching LWJGL x86_64 natives for macOS compatibility...".to_string(),
+                );
+                self.patch_lwjgl3_x86_natives(&version_natives_dir).await?;
             }
         }
 
@@ -5075,9 +5377,12 @@ impl MinecraftLauncher {
 
         // --- Asset Verification before Launch ---
         log_callback("[INFO] Verifying game assets...".to_string());
-        
+
         let asset_index_json = if let Some(parent) = parent_json.as_ref() {
-            parent.get("assetIndex").cloned().or_else(|| version_json.get("assetIndex").cloned())
+            parent
+                .get("assetIndex")
+                .cloned()
+                .or_else(|| version_json.get("assetIndex").cloned())
         } else {
             version_json.get("assetIndex").cloned()
         };
@@ -5086,7 +5391,9 @@ impl MinecraftLauncher {
             if let Some(id) = asset_index["id"].as_str() {
                 let index_path = self.assets_dir.join("indexes").join(format!("{}.json", id));
                 if let Ok(index_content) = std::fs::read_to_string(&index_path) {
-                    if let Ok(index_json) = serde_json::from_str::<serde_json::Value>(&index_content) {
+                    if let Ok(index_json) =
+                        serde_json::from_str::<serde_json::Value>(&index_content)
+                    {
                         if let Some(objects) = index_json["objects"].as_object() {
                             let objects_dir = self.assets_dir.join("objects");
                             let (_, failed_assets) = downloader::download_assets_parallel(
@@ -5097,8 +5404,9 @@ impl MinecraftLauncher {
                                 },
                                 0.0,
                                 1.0,
-                                "Verifying assets"
-                            ).await;
+                                "Verifying assets",
+                            )
+                            .await;
 
                             if failed_assets > 0 {
                                 let err_msg = format!("Launch aborted: {} assets failed to verify/download. Please check your internet connection.", failed_assets);
@@ -5108,7 +5416,10 @@ impl MinecraftLauncher {
                         }
                     }
                 } else {
-                    let err_msg = format!("Asset index {} not found! Please repair your installation.", id);
+                    let err_msg = format!(
+                        "Asset index {} not found! Please repair your installation.",
+                        id
+                    );
                     log_callback(format!("[ERROR] {}", err_msg));
                     return Err(err_msg);
                 }
@@ -5612,6 +5923,230 @@ impl MinecraftLauncher {
             }
         }
 
+        let loader_type_lower = options
+            .loader_type
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_client_loader = loader_type_lower == "client";
+        let mut is_fabric_runtime =
+            loader_type_lower == "fabric" || version_id_lower.contains("fabric");
+        let mut is_quilt_runtime =
+            loader_type_lower == "quilt" || version_id_lower.contains("quilt");
+        let mut is_forge_runtime =
+            loader_type_lower == "forge" || version_id_lower.contains("forge");
+
+        for loader_json in std::iter::once(&version_json)
+            .chain(intermediate_parent_json.iter())
+            .chain(parent_json.iter())
+        {
+            for field in ["id", "inheritsFrom", "mainClass"] {
+                let Some(value) = loader_json.get(field).and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                let value = value.to_ascii_lowercase();
+                is_fabric_runtime |=
+                    value.contains("fabric-loader") || value.contains("net.fabricmc.loader");
+                is_quilt_runtime |=
+                    value.contains("quilt-loader") || value.contains("org.quiltmc.loader");
+                is_forge_runtime |= value.contains("forge");
+            }
+        }
+
+        // Prepare the Client agent before the classpath string is frozen. Fabric and
+        // Quilt's Knot loader only resolves injected helper classes from declared
+        // classpath entries; -javaagent alone is not enough for those runtimes.
+        let client_agent_dir = self.game_dir.join("TrapGaintClient");
+        let client_agent_dest = client_agent_dir.join("trapgaint-client-agent.jar");
+        let client_agent_ready = if is_client_loader {
+            if let Err(error) = std::fs::create_dir_all(&client_agent_dir) {
+                log_callback(format!(
+                    "[TrapGaintClient] Could not prepare agent directory: {}",
+                    error
+                ));
+            }
+
+            let mut resource_candidates = vec![
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("../Resources/trapgaint-client-agent.jar"),
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("resources/trapgaint-client-agent.jar"),
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("trapgaint-client-agent.jar"),
+                self.game_dir.join("trapgaint-client-agent.jar"),
+            ];
+            if let Some(ref path) = options.client_agent_jar_path {
+                resource_candidates.insert(0, PathBuf::from(path));
+            }
+
+            let (synced, sync_errors) = Self::sync_agent_from_candidates(
+                &resource_candidates,
+                &client_agent_dest,
+                CLIENT_AGENT_PREMAIN,
+            );
+            for error in sync_errors {
+                log_callback(format!("[TrapGaintClient] {}", error));
+            }
+            if let Some((candidate, changed)) = synced {
+                if changed {
+                    log_callback(format!(
+                        "[TrapGaintClient] Agent refreshed from {}",
+                        candidate.display()
+                    ));
+                } else {
+                    log_callback("[TrapGaintClient] Reusing installed agent".to_string());
+                }
+            }
+
+            match Self::validated_agent_destination(&client_agent_dest, CLIENT_AGENT_PREMAIN) {
+                Ok(ready) => ready,
+                Err(error) => {
+                    log_callback(format!(
+                        "[TrapGaintClient] Invalid installed agent removed: {}",
+                        error
+                    ));
+                    false
+                }
+            }
+        } else {
+            false
+        };
+
+        let selected_nametag_id = options
+            .nametag_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let nametag_agent_dir = self.game_dir.join("TrapGaintNametag");
+        let nametag_agent_dest = nametag_agent_dir.join("trapgaint-nametag-agent.jar");
+        let mut nametag_agent_ready = false;
+
+        if !is_client_loader {
+            if let Some(home) = dirs::home_dir() {
+                let fallback_dir = home.join(".trapgaint");
+                if let Err(error) = std::fs::create_dir_all(&fallback_dir) {
+                    log_callback(format!(
+                        "[Nametag] Could not prepare compatibility directory: {}",
+                        error
+                    ));
+                } else {
+                    let fallback_path = fallback_dir.join("nametag.txt");
+                    if selected_nametag_id.is_empty() {
+                        if let Err(error) = std::fs::remove_file(&fallback_path) {
+                            if error.kind() != std::io::ErrorKind::NotFound {
+                                log_callback(format!(
+                                    "[Nametag] Could not clear stale compatibility selection: {}",
+                                    error
+                                ));
+                            }
+                        }
+                    } else if let Err(error) =
+                        std::fs::write(&fallback_path, format!("{}\n", selected_nametag_id))
+                    {
+                        log_callback(format!(
+                            "[Nametag] Could not update compatibility selection: {}",
+                            error
+                        ));
+                    }
+                }
+            }
+
+            if let Err(error) = std::fs::create_dir_all(&nametag_agent_dir) {
+                log_callback(format!(
+                    "[Nametag] Could not prepare agent directory: {}",
+                    error
+                ));
+            }
+
+            let mut resource_candidates = vec![
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("../Resources/trapgaint-nametag-agent.jar"),
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("resources/trapgaint-nametag-agent.jar"),
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("trapgaint-nametag-agent.jar"),
+                self.game_dir.join("trapgaint-nametag-agent.jar"),
+            ];
+            if let Some(ref path) = options.nametag_agent_jar_path {
+                resource_candidates.insert(0, PathBuf::from(path));
+            }
+
+            let (synced, sync_errors) = Self::sync_agent_from_candidates(
+                &resource_candidates,
+                &nametag_agent_dest,
+                NAMETAG_AGENT_PREMAIN,
+            );
+            for error in sync_errors {
+                log_callback(format!("[Nametag] {}", error));
+            }
+            if let Some((candidate, changed)) = synced {
+                if changed {
+                    log_callback(format!(
+                        "[Nametag] Agent refreshed from {}",
+                        candidate.display()
+                    ));
+                } else {
+                    log_callback("[Nametag] Reusing installed agent".to_string());
+                }
+            }
+
+            match Self::validated_agent_destination(&nametag_agent_dest, NAMETAG_AGENT_PREMAIN) {
+                Ok(ready) => nametag_agent_ready = ready,
+                Err(error) => log_callback(format!(
+                    "[Nametag] Invalid installed agent removed: {}",
+                    error
+                )),
+            }
+        }
+
+        // Knot only exposes helper classes from declared classpath entries. Add
+        // the already-installed, validated nametag jar for every actual
+        // Fabric/Quilt runtime, including custom IDs that inherit a loader JSON.
+        if !selected_nametag_id.is_empty()
+            && (is_fabric_runtime || is_quilt_runtime)
+            && nametag_agent_ready
+        {
+            let nametag_cp = nametag_agent_dest.to_string_lossy().to_string();
+            if !classpath.contains(&nametag_cp) {
+                classpath.push(nametag_cp);
+            }
+        }
+
+        if client_agent_needs_game_classpath(
+            is_client_loader,
+            is_fabric_runtime,
+            is_quilt_runtime,
+        ) && client_agent_ready
+        {
+            let client_agent_cp = client_agent_dest.to_string_lossy().to_string();
+            if !classpath.contains(&client_agent_cp) {
+                classpath.push(client_agent_cp);
+                log_callback(
+                    "[TrapGaintClient] Added agent to Fabric/Quilt game classpath"
+                        .to_string(),
+                );
+            }
+        }
+
         // Build classpath string AFTER all libraries are added
         // Use platform-specific classpath separator
         #[cfg(target_os = "windows")]
@@ -5657,14 +6192,7 @@ impl MinecraftLauncher {
                 .unwrap_or_else(|| inherits_from.unwrap_or(&options.version_id).to_string())
         } else {
             // Try to extract from version ID for non-inherited versions
-            let mc_version = options
-                .version_id
-                .split("-forge")
-                .next()
-                .or_else(|| options.version_id.split("-fabric").next())
-                .or_else(|| options.version_id.split("-quilt").next())
-                .unwrap_or(&options.version_id);
-            mc_version.to_string()
+            Self::extract_base_minecraft_version(&options.version_id)
         };
 
         let launch_display_name = Self::build_launch_display_name(&options.version_id);
@@ -5672,263 +6200,416 @@ impl MinecraftLauncher {
 
         // Build arguments
         let mut args = vec![];
+        let base_mc_version = Self::extract_base_minecraft_version(mc_version_for_natives);
+        args.push(format!("-Dtrapgaint.mc.version={}", base_mc_version));
+        // Always pass the selection property, including an explicit empty value.
+        // That distinguishes "cleared" from old launchers that omit the property
+        // and still rely on ~/.trapgaint/nametag.txt as a compatibility fallback.
+        args.push(format!("-Dtrapgaint.nametag.id={}", selected_nametag_id));
+        // Nametag decoration must be scoped to the local player. Passing the
+        // launcher username avoids exposing every other player's hidden label or
+        // decorating a custom-named mob that happens to render a Component.
+        args.push(format!("-Dtrapgaint.player.name={}", options.username));
 
-        let is_client_loader = options.loader_type.as_deref() == Some("client");
-
-        // Client loader uses its own agent exclusively - skip skins/cursor/panorama
+        // Client loader uses the bundled client agent for its UI hooks. Standalone
+        // skins and cursor agents are still attached below when selected; standalone
+        // nametag and panorama hooks stay guarded to avoid duplicate transforms.
         if is_client_loader {
-            let client_agent_dir = self.game_dir.join("TrapGaintClient");
-            let client_agent_dest = client_agent_dir.join("trapgaint-client-agent.jar");
-            let _ = std::fs::create_dir_all(&client_agent_dir);
-
-            let mut resource_candidates = vec![
-                self.game_dir.join("trapgaint-client-agent.jar"),
-                std::env::current_exe()
-                    .unwrap_or_default()
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("trapgaint-client-agent.jar"),
-                std::env::current_exe()
-                    .unwrap_or_default()
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("../Resources/trapgaint-client-agent.jar"),
-            ];
-
-            if let Some(ref path) = options.client_agent_jar_path {
-                resource_candidates.insert(0, std::path::PathBuf::from(path));
-            }
-
-            let mut agent_refreshed = false;
-            for candidate in &resource_candidates {
-                if candidate.exists() {
-                    match std::fs::copy(candidate, &client_agent_dest) {
-                        Ok(_) => {
-                            agent_refreshed = true;
-                            log_callback(format!("[TrapGaintClient] Agent refreshed from {:?}", candidate));
-                        }
-                        Err(e) => {
-                            log_callback(format!("[TrapGaintClient] Failed to copy agent: {}", e));
-                        }
-                    }
-                    break;
-                }
-            }
-
-            if !agent_refreshed && !client_agent_dest.exists() {
-                log_callback("[TrapGaintClient] Bundled agent resource not found".to_string());
-            }
-
-            if client_agent_dest.exists() {
-                if !args.iter().any(|arg| arg == "-Dnet.bytebuddy.experimental=true") {
+            if client_agent_ready {
+                if !args
+                    .iter()
+                    .any(|arg| arg == "-Dnet.bytebuddy.experimental=true")
+                {
                     args.push("-Dnet.bytebuddy.experimental=true".to_string());
                 }
-                let mc_version = Self::extract_base_minecraft_version(&options.version_id);
-                args.push(format!("-Dtrapgaint.mc.version={}", mc_version));
-                args.push(format!("-javaagent:{}", client_agent_dest.to_string_lossy()));
+                args.push(format!(
+                    "-javaagent:{}",
+                    client_agent_dest.to_string_lossy()
+                ));
                 log_callback("[TrapGaintClient] Client agent loaded successfully".to_string());
+            } else {
+                log_callback("[TrapGaintClient] Agent JAR not found or invalid".to_string());
             }
         }
 
-        // Add Dragon Skins JVM agent for custom skin support (skip for Client loader)
-        if !is_client_loader {
-        if let Err(error) = self.ensure_agent_installed() {
-            log_callback(format!(
-                "[DragonSkins] Agent install check failed: {}",
-                error
-            ));
-        }
-        let agent_path = self
-            .game_dir
-            .join("DragonSkins")
-            .join("dragon-skins-agent.jar");
-        if agent_path.exists() {
-            args.push("-Dnet.bytebuddy.experimental=true".to_string());
-            args.push(format!("-javaagent:{}", agent_path.to_string_lossy()));
-            log_callback("[DragonSkins] JVM agent loaded".to_string());
-        } else {
-            log_callback("[DragonSkins] Agent not found, custom skins disabled".to_string());
-        }
-
-        // Add Dragon Cursor Agent for custom cursor support
-        if let Some(ref b64) = options.cursor_image_base64 {
-            let cursor_agent_dir = self.game_dir.join("DragonCursor");
-            let cursor_agent_dest = cursor_agent_dir.join("dragon-cursor-agent.jar");
-            let _ = std::fs::create_dir_all(&cursor_agent_dir);
-
-            // Write the cursor image to disk
-            let cursor_rgba_path = cursor_agent_dir.join("cursor.rgba");
-            let b64_data = if b64.contains("base64,") {
-                b64.split("base64,").nth(1).unwrap_or(b64)
+        // Add Dragon Skins JVM agent for custom skin support. The Client agent does
+        // not embed the relocated skins transformer, so this applies to every loader.
+        {
+            if let Err(error) = self.ensure_agent_installed() {
+                log_callback(format!(
+                    "[DragonSkins] Agent install check failed: {}",
+                    error
+                ));
+            }
+            let agent_path = self
+                .game_dir
+                .join("DragonSkins")
+                .join("dragon-skins-agent.jar");
+            let skins_agent_ready =
+                match Self::validated_agent_destination(&agent_path, SKINS_AGENT_PREMAIN) {
+                    Ok(ready) => ready,
+                    Err(error) => {
+                        log_callback(format!(
+                            "[DragonSkins] Invalid installed agent removed: {}",
+                            error
+                        ));
+                        false
+                    }
+                };
+            if skins_agent_ready {
+                if !args
+                    .iter()
+                    .any(|arg| arg == "-Dnet.bytebuddy.experimental=true")
+                {
+                    args.push("-Dnet.bytebuddy.experimental=true".to_string());
+                }
+                args.push(format!("-javaagent:{}", agent_path.to_string_lossy()));
+                log_callback("[DragonSkins] JVM agent loaded".to_string());
             } else {
-                b64
-            };
+                log_callback(
+                    "[DragonSkins] Agent not found or invalid, custom skins disabled".to_string(),
+                );
+            }
 
-            use base64::{Engine as _, engine::general_purpose};
-            match general_purpose::STANDARD.decode(b64_data) {
-                Ok(bytes) => {
-                    if let Ok(img) = image::load_from_memory(&bytes) {
-                        let rgba = img.resize_exact(64, 64, image::imageops::FilterType::Lanczos3).to_rgba8();
-                        if let Err(e) = std::fs::write(&cursor_rgba_path, rgba.into_raw()) {
-                            log_callback(format!("[DragonCursor] Failed to write cursor rgba: {}", e));
-                        }
-                    } else {
-                        log_callback("[DragonCursor] Failed to parse cursor image bytes".to_string());
+            // The standalone agent is also attached for an explicitly empty
+            // selection so it can remove a generated pack left by an earlier run.
+            // Client loader embeds the same installer in its own validated agent.
+            if !is_client_loader && nametag_agent_ready {
+                if !args
+                    .iter()
+                    .any(|arg| arg == "-Dnet.bytebuddy.experimental=true")
+                {
+                    args.push("-Dnet.bytebuddy.experimental=true".to_string());
+                }
+                args.push(format!(
+                    "-javaagent:{}",
+                    nametag_agent_dest.to_string_lossy()
+                ));
+                if selected_nametag_id.is_empty() {
+                    log_callback("[Nametag] Cleanup agent loaded (no icon selected)".to_string());
+                } else {
+                    log_callback(format!(
+                        "[Nametag] Nametag agent loaded ({})",
+                        selected_nametag_id
+                    ));
+                }
+            } else if !is_client_loader {
+                log_callback(
+                    "[Nametag] Agent JAR not found or invalid, nametag disabled".to_string(),
+                );
+            }
+
+            // Add Dragon Cursor Agent for custom cursor support on every loader.
+            if let Some(ref b64) = options.cursor_image_base64 {
+                let cursor_agent_dir = self.game_dir.join("DragonCursor");
+                let cursor_agent_dest = cursor_agent_dir.join("dragon-cursor-agent.jar");
+                if let Err(error) = std::fs::create_dir_all(&cursor_agent_dir) {
+                    log_callback(format!(
+                        "[DragonCursor] Could not prepare agent directory: {}",
+                        error
+                    ));
+                }
+
+                // Write the cursor image to disk
+                let cursor_rgba_path = cursor_agent_dir.join("cursor.rgba");
+                // Never reuse a previous selection when the current image is invalid.
+                // The agent only receives the property when this fresh decode succeeds.
+                if let Err(error) = std::fs::remove_file(&cursor_rgba_path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        log_callback(format!(
+                            "[DragonCursor] Could not remove previous cursor image: {}",
+                            error
+                        ));
                     }
                 }
-                Err(e) => {
-                    log_callback(format!("[DragonCursor] Failed to decode cursor image: {}", e));
-                }
-            }
-
-            // Write the pointer image to disk if available
-            let pointer_rgba_path = cursor_agent_dir.join("pointer.rgba");
-            if let Some(ref pointer_b64) = options.pointer_image_base64 {
-                let p_b64_data = if pointer_b64.contains("base64,") {
-                    pointer_b64.split("base64,").nth(1).unwrap_or(pointer_b64)
+                let mut cursor_image_ready = false;
+                let b64_data = if b64.contains("base64,") {
+                    b64.split("base64,").nth(1).unwrap_or(b64)
                 } else {
-                    pointer_b64
+                    b64
                 };
-                match general_purpose::STANDARD.decode(p_b64_data) {
+
+                use base64::{engine::general_purpose, Engine as _};
+                match general_purpose::STANDARD.decode(b64_data) {
                     Ok(bytes) => {
                         if let Ok(img) = image::load_from_memory(&bytes) {
-                            let rgba = img.resize_exact(64, 64, image::imageops::FilterType::Lanczos3).to_rgba8();
-                            if let Err(e) = std::fs::write(&pointer_rgba_path, rgba.into_raw()) {
-                                log_callback(format!("[DragonCursor] Failed to write pointer rgba: {}", e));
+                            let rgba = img
+                                .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+                                .to_rgba8();
+                            if let Err(e) = std::fs::write(&cursor_rgba_path, rgba.into_raw()) {
+                                log_callback(format!(
+                                    "[DragonCursor] Failed to write cursor rgba: {}",
+                                    e
+                                ));
+                            } else {
+                                cursor_image_ready = true;
                             }
                         } else {
-                            log_callback("[DragonCursor] Failed to parse pointer image bytes".to_string());
+                            log_callback(
+                                "[DragonCursor] Failed to parse cursor image bytes".to_string(),
+                            );
                         }
                     }
                     Err(e) => {
-                        log_callback(format!("[DragonCursor] Failed to decode pointer image: {}", e));
+                        log_callback(format!(
+                            "[DragonCursor] Failed to decode cursor image: {}",
+                            e
+                        ));
                     }
                 }
-            }
 
-            // Install or refresh cursor agent from bundled resources. Existing installs may
-            // have an older Windows-broken JAR, so do not leave stale copies in place.
-            let mut resource_candidates = vec![
-                self.game_dir.join("dragon-cursor-agent.jar"),
-                std::env::current_exe()
-                    .unwrap_or_default()
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("dragon-cursor-agent.jar"),
-                std::env::current_exe()
-                    .unwrap_or_default()
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("../Resources/dragon-cursor-agent.jar"),
-            ];
-
-            if let Some(ref path) = options.cursor_agent_jar_path {
-                resource_candidates.insert(0, std::path::PathBuf::from(path));
-            }
-
-            let mut agent_refreshed = false;
-            for candidate in &resource_candidates {
-                if candidate.exists() {
-                    match std::fs::copy(candidate, &cursor_agent_dest) {
-                        Ok(_) => {
-                            agent_refreshed = true;
-                            log_callback(format!("[DragonCursor] Agent refreshed from {:?}", candidate));
+                // Write the pointer image to disk if available
+                let pointer_rgba_path = cursor_agent_dir.join("pointer.rgba");
+                // A cursor can be selected without a separate pointer image. Remove
+                // the old file first so a prior launch's pointer cannot leak forward.
+                if let Err(error) = std::fs::remove_file(&pointer_rgba_path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        log_callback(format!(
+                            "[DragonCursor] Could not remove previous pointer image: {}",
+                            error
+                        ));
+                    }
+                }
+                let mut pointer_image_ready = false;
+                if let Some(ref pointer_b64) = options.pointer_image_base64 {
+                    let p_b64_data = if pointer_b64.contains("base64,") {
+                        pointer_b64.split("base64,").nth(1).unwrap_or(pointer_b64)
+                    } else {
+                        pointer_b64
+                    };
+                    match general_purpose::STANDARD.decode(p_b64_data) {
+                        Ok(bytes) => {
+                            if let Ok(img) = image::load_from_memory(&bytes) {
+                                let rgba = img
+                                    .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+                                    .to_rgba8();
+                                if let Err(e) = std::fs::write(&pointer_rgba_path, rgba.into_raw())
+                                {
+                                    log_callback(format!(
+                                        "[DragonCursor] Failed to write pointer rgba: {}",
+                                        e
+                                    ));
+                                } else {
+                                    pointer_image_ready = true;
+                                }
+                            } else {
+                                log_callback(
+                                    "[DragonCursor] Failed to parse pointer image bytes"
+                                        .to_string(),
+                                );
+                            }
                         }
                         Err(e) => {
-                            log_callback(format!("[DragonCursor] Failed to copy agent: {}", e));
+                            log_callback(format!(
+                                "[DragonCursor] Failed to decode pointer image: {}",
+                                e
+                            ));
                         }
                     }
-                    break;
                 }
-            }
 
-            if !agent_refreshed && !cursor_agent_dest.exists() {
-                log_callback("[DragonCursor] Bundled agent resource not found".to_string());
-            }
+                // Install or refresh cursor agent from bundled resources. Existing installs may
+                // have an older Windows-broken JAR, so do not leave stale copies in place.
+                let mut resource_candidates = vec![
+                    std::env::current_exe()
+                        .unwrap_or_default()
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join("../Resources/dragon-cursor-agent.jar"),
+                    std::env::current_exe()
+                        .unwrap_or_default()
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join("resources/dragon-cursor-agent.jar"),
+                    std::env::current_exe()
+                        .unwrap_or_default()
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join("dragon-cursor-agent.jar"),
+                    self.game_dir.join("dragon-cursor-agent.jar"),
+                ];
 
-            if cursor_agent_dest.exists() && cursor_rgba_path.exists() {
-                if !args.iter().any(|arg| arg == "-Dnet.bytebuddy.experimental=true") {
-                    args.push("-Dnet.bytebuddy.experimental=true".to_string());
+                if let Some(ref path) = options.cursor_agent_jar_path {
+                    resource_candidates.insert(0, PathBuf::from(path));
                 }
-                args.push(format!("-javaagent:{}", cursor_agent_dest.to_string_lossy()));
-                args.push(format!("-Ddragon.cursor.image={}", cursor_rgba_path.to_string_lossy()));
-                args.push("-Ddragon.cursor.size=64".to_string());
-                if pointer_rgba_path.exists() {
-                    args.push(format!("-Ddragon.pointer.image={}", pointer_rgba_path.to_string_lossy()));
+
+                let (synced, sync_errors) = Self::sync_agent_from_candidates(
+                    &resource_candidates,
+                    &cursor_agent_dest,
+                    CURSOR_AGENT_PREMAIN,
+                );
+                for error in sync_errors {
+                    log_callback(format!("[DragonCursor] {}", error));
                 }
-                log_callback("[DragonCursor] Cursor agent loaded successfully".to_string());
-            } else {
-                log_callback("[DragonCursor] Agent JAR not found, custom cursor disabled".to_string());
-            }
-        }
-
-        // Detect LWJGL version to use correct flags (use parent version for modded)
-        // Panorama and cursor agents can now run together after narrowing the panorama
-        // LWJGL hook surface to the exact OpenGL/memory classes it needs.
-        {
-            let panorama_agent_dir = self.game_dir.join("DragonPanorama");
-            let panorama_agent_dest = panorama_agent_dir.join("dragon-panorama-agent.jar");
-            let _ = std::fs::create_dir_all(&panorama_agent_dir);
-
-            let mut resource_candidates = vec![
-                self.game_dir.join("dragon-panorama-agent.jar"),
-                std::env::current_exe()
-                    .unwrap_or_default()
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("dragon-panorama-agent.jar"),
-                std::env::current_exe()
-                    .unwrap_or_default()
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("../Resources/dragon-panorama-agent.jar"),
-            ];
-
-            if let Some(ref path) = options.panorama_agent_jar_path {
-                resource_candidates.insert(0, std::path::PathBuf::from(path));
-            }
-
-            let mut agent_refreshed = false;
-            for candidate in &resource_candidates {
-                if candidate.exists() {
-                    match std::fs::copy(candidate, &panorama_agent_dest) {
-                        Ok(_) => {
-                            agent_refreshed = true;
-                            log_callback(format!("[DragonPanorama] Agent refreshed from {:?}", candidate));
-                        }
-                        Err(e) => {
-                            log_callback(format!("[DragonPanorama] Failed to copy agent: {}", e));
-                        }
+                if let Some((candidate, changed)) = synced {
+                    if changed {
+                        log_callback(format!(
+                            "[DragonCursor] Agent refreshed from {}",
+                            candidate.display()
+                        ));
+                    } else {
+                        log_callback("[DragonCursor] Reusing installed agent".to_string());
                     }
-                    break;
                 }
-            }
 
-            if !agent_refreshed && !panorama_agent_dest.exists() {
-                log_callback("[DragonPanorama] Bundled agent resource not found".to_string());
-            }
-
-            if panorama_agent_dest.exists() {
-                if !args.iter().any(|arg| arg == "-Dnet.bytebuddy.experimental=true") {
-                    args.push("-Dnet.bytebuddy.experimental=true".to_string());
-                }
-                args.push(format!("-javaagent:{}", panorama_agent_dest.to_string_lossy()));
-                
-                let loader_color = if options.version_id.contains("forge") {
-                    "orange"
-                } else if options.version_id.contains("fabric") {
-                    "golden"
-                } else if options.version_id.contains("quilt") {
-                    "purple"
-                } else {
-                    "green"
+                let cursor_agent_ready = match Self::validated_agent_destination(
+                    &cursor_agent_dest,
+                    CURSOR_AGENT_PREMAIN,
+                ) {
+                    Ok(ready) => ready,
+                    Err(error) => {
+                        log_callback(format!(
+                            "[DragonCursor] Invalid installed agent removed: {}",
+                            error
+                        ));
+                        false
+                    }
                 };
-                args.push(format!("-Ddragon.loader.color={}", loader_color));
-                
-                log_callback("[DragonPanorama] Panorama agent loaded successfully".to_string());
+
+                if cursor_agent_ready && cursor_image_ready {
+                    if !args
+                        .iter()
+                        .any(|arg| arg == "-Dnet.bytebuddy.experimental=true")
+                    {
+                        args.push("-Dnet.bytebuddy.experimental=true".to_string());
+                    }
+                    args.push(format!(
+                        "-javaagent:{}",
+                        cursor_agent_dest.to_string_lossy()
+                    ));
+                    args.push(format!(
+                        "-Ddragon.cursor.image={}",
+                        cursor_rgba_path.to_string_lossy()
+                    ));
+                    args.push("-Ddragon.cursor.size=64".to_string());
+                    if pointer_image_ready {
+                        args.push(format!(
+                            "-Ddragon.pointer.image={}",
+                            pointer_rgba_path.to_string_lossy()
+                        ));
+                    }
+                    log_callback("[DragonCursor] Cursor agent loaded successfully".to_string());
+                } else if !cursor_image_ready {
+                    log_callback(
+                        "[DragonCursor] Current cursor image is invalid, custom cursor disabled"
+                            .to_string(),
+                    );
+                } else {
+                    log_callback(
+                        "[DragonCursor] Agent JAR not found or invalid, custom cursor disabled"
+                            .to_string(),
+                    );
+                }
             }
-        }
-        } // end if !is_client_loader
+
+            // Panorama remains non-Client: the Client agent has its own title-screen
+            // semantics, and attaching both would duplicate resource transforms.
+            if !is_client_loader {
+                let panorama_agent_dir = self.game_dir.join("DragonPanorama");
+                let panorama_agent_dest = panorama_agent_dir.join("dragon-panorama-agent.jar");
+                if let Err(error) = std::fs::create_dir_all(&panorama_agent_dir) {
+                    log_callback(format!(
+                        "[DragonPanorama] Could not prepare agent directory: {}",
+                        error
+                    ));
+                }
+
+                let mut resource_candidates = vec![
+                    std::env::current_exe()
+                        .unwrap_or_default()
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join("../Resources/dragon-panorama-agent.jar"),
+                    std::env::current_exe()
+                        .unwrap_or_default()
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join("resources/dragon-panorama-agent.jar"),
+                    std::env::current_exe()
+                        .unwrap_or_default()
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join("dragon-panorama-agent.jar"),
+                    self.game_dir.join("dragon-panorama-agent.jar"),
+                ];
+
+                if let Some(ref path) = options.panorama_agent_jar_path {
+                    resource_candidates.insert(0, PathBuf::from(path));
+                }
+
+                let (synced, sync_errors) = Self::sync_agent_from_candidates(
+                    &resource_candidates,
+                    &panorama_agent_dest,
+                    PANORAMA_AGENT_PREMAIN,
+                );
+                for error in sync_errors {
+                    log_callback(format!("[DragonPanorama] {}", error));
+                }
+                if let Some((candidate, changed)) = synced {
+                    if changed {
+                        log_callback(format!(
+                            "[DragonPanorama] Agent refreshed from {}",
+                            candidate.display()
+                        ));
+                    } else {
+                        log_callback("[DragonPanorama] Reusing installed agent".to_string());
+                    }
+                }
+
+                let panorama_agent_ready = match Self::validated_agent_destination(
+                    &panorama_agent_dest,
+                    PANORAMA_AGENT_PREMAIN,
+                ) {
+                    Ok(ready) => ready,
+                    Err(error) => {
+                        log_callback(format!(
+                            "[DragonPanorama] Invalid installed agent removed: {}",
+                            error
+                        ));
+                        false
+                    }
+                };
+
+                if panorama_agent_ready {
+                    if !args
+                        .iter()
+                        .any(|arg| arg == "-Dnet.bytebuddy.experimental=true")
+                    {
+                        args.push("-Dnet.bytebuddy.experimental=true".to_string());
+                    }
+                    let panorama_mc_version = base_mc_version.as_str();
+                    args.push(format!("-Ddragon.mc.version={}", panorama_mc_version));
+                    args.push(format!(
+                        "-javaagent:{}",
+                        panorama_agent_dest.to_string_lossy()
+                    ));
+
+                    let metadata_loader = loader_type_lower.is_empty()
+                        || loader_type_lower == "misc"
+                        || loader_type_lower == "modpacks";
+                    let loader_color = if is_forge_runtime {
+                        "orange"
+                    } else if loader_type_lower == "fabric"
+                        || (metadata_loader && is_fabric_runtime && !is_quilt_runtime)
+                    {
+                        "golden"
+                    } else if loader_type_lower == "quilt" || (metadata_loader && is_quilt_runtime)
+                    {
+                        "purple"
+                    } else {
+                        "green"
+                    };
+                    args.push(format!("-Ddragon.loader.color={}", loader_color));
+
+                    log_callback("[DragonPanorama] Panorama agent loaded successfully".to_string());
+                } else {
+                    log_callback(
+                        "[DragonPanorama] Agent JAR not found or invalid, panorama fixes disabled"
+                            .to_string(),
+                    );
+                }
+            }
+        } // end standalone feature-agent wiring
         let lwjgl_version = Self::detect_lwjgl_version(effective_version_json);
 
         log_callback(format!("[INFO] LWJGL version: {}", lwjgl_version));
@@ -7797,6 +8478,14 @@ impl MinecraftLauncher {
             log_callback("[DragonSkins] Passed textures payload to JVM agent".to_string());
         }
 
+        // The authlib GameProfile API changed from getId() to id() in 26.x.
+        // Pass the resolved UUID so the nametag agent can identify the local
+        // player across both API generations without decorating other entities.
+        args.push(format!(
+            "-Dtrapgaint.player.uuid={}",
+            uuid.replace('-', "").to_lowercase()
+        ));
+
         // Use isolated game directories for modded versions and legacy vanilla versions.
         // Old vanilla releases should not share root saves/options with modern versions.
         let use_isolated_game_dir =
@@ -7832,19 +8521,25 @@ impl MinecraftLauncher {
                     let mut symlink_ok = false;
                     #[cfg(unix)]
                     {
-                        symlink_ok = std::os::unix::fs::symlink(&main_saves, &instance_saves).is_ok();
+                        symlink_ok =
+                            std::os::unix::fs::symlink(&main_saves, &instance_saves).is_ok();
                     }
                     #[cfg(windows)]
                     {
                         // Windows symlinks require Developer Mode or admin privileges.
                         // Try symlink first, then fall back to a junction, then copy.
-                        symlink_ok = std::os::windows::fs::symlink_dir(&main_saves, &instance_saves).is_ok();
+                        symlink_ok =
+                            std::os::windows::fs::symlink_dir(&main_saves, &instance_saves).is_ok();
                         if !symlink_ok {
                             // Try a directory junction (works without elevated privileges)
                             let junction_cmd = std::process::Command::new("cmd")
-                                .args(["/C", "mklink", "/J",
+                                .args([
+                                    "/C",
+                                    "mklink",
+                                    "/J",
                                     &instance_saves.to_string_lossy(),
-                                    &main_saves.to_string_lossy()])
+                                    &main_saves.to_string_lossy(),
+                                ])
                                 .output();
                             if let Ok(output) = junction_cmd {
                                 symlink_ok = output.status.success();
@@ -8026,24 +8721,21 @@ impl MinecraftLauncher {
         }
 
         Self::upsert_game_arg(&mut args, "--versionType", launch_version_type.clone());
-        Self::upsert_game_arg(
-            &mut args,
-            "--width",
-            DEFAULT_GAME_WINDOW_WIDTH.to_string(),
-        );
+        Self::upsert_game_arg(&mut args, "--width", DEFAULT_GAME_WINDOW_WIDTH.to_string());
         Self::upsert_game_arg(
             &mut args,
             "--height",
             DEFAULT_GAME_WINDOW_HEIGHT.to_string(),
         );
 
-        log_callback(format!(
-            "[INFO] Launching {}...",
-            launch_display_name
-        ));
+        log_callback(format!("[INFO] Launching {}...", launch_display_name));
         println!("Launching {} with Java: {}", launch_display_name, java_path);
         println!("LWJGL version: {}", lwjgl_version);
-        println!("Arguments: {:?}", args);
+        println!(
+            "Launch arguments prepared: {} arguments, {} classpath entries",
+            args.len(),
+            classpath.len()
+        );
 
         // On macOS, use different launch methods for LWJGL 2 vs LWJGL 3
         #[cfg(target_os = "macos")]
@@ -8232,26 +8924,26 @@ impl MinecraftLauncher {
 
                 println!("Minecraft (LWJGL 2) launched directly with PID: {:?}", pid);
 
-                // Wait a moment then try to activate the window
-                std::thread::sleep(std::time::Duration::from_secs(3));
-
-                // Try to bring Java window to front
-                let _ = Command::new("osascript")
-                    .args([
-                        "-e",
-                        r#"
-                        tell application "System Events"
-                            set javaProcs to every process whose name contains "java"
-                            repeat with proc in javaProcs
-                                set frontmost of proc to true
-                                tell proc
-                                    set visible to true
-                                end tell
-                            end repeat
-                        end tell
-                    "#,
-                    ])
-                    .output();
+                // Focus asynchronously so legacy LWJGL2 launches return immediately.
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let _ = Command::new("osascript")
+                        .args([
+                            "-e",
+                            r#"
+                            tell application "System Events"
+                                set javaProcs to every process whose name contains "java"
+                                repeat with proc in javaProcs
+                                    set frontmost of proc to true
+                                    tell proc
+                                        set visible to true
+                                    end tell
+                                end repeat
+                            end tell
+                        "#,
+                        ])
+                        .output();
+                });
             }
         }
 
@@ -10151,7 +10843,9 @@ impl MinecraftLauncher {
                 version = lwjgl_version
             );
 
-            let jar_path = self.natives_dir.join(format!("{}-{}-x86.jar", artifact, lwjgl_version));
+            let jar_path = self
+                .natives_dir
+                .join(format!("{}-{}-x86.jar", artifact, lwjgl_version));
 
             if !jar_path.exists() {
                 println!("Downloading {}-natives-macos.jar...", artifact);
@@ -10173,7 +10867,8 @@ impl MinecraftLauncher {
                         for i in 0..archive.len() {
                             if let Ok(mut entry) = archive.by_index(i) {
                                 let entry_name = entry.name().to_string();
-                                if entry_name.ends_with(".dylib") || entry_name.ends_with(".jnilib") {
+                                if entry_name.ends_with(".dylib") || entry_name.ends_with(".jnilib")
+                                {
                                     let file_name = std::path::Path::new(&entry_name)
                                         .file_name()
                                         .unwrap_or_default()
