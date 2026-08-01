@@ -7371,13 +7371,15 @@ export default function Launcher() {
               transition={{ delay: 0.25, duration: 0.6, ease: [0.25, 0.46, 0.45, 0.94] }}
             >
               {isInstalling && isLoaderBusy ? null : (isPlaying || isLaunching) && (runningLoader === activeLoader || runningLoader === 'modpacks') ? (
-                <button
-                  onClick={handleStop}
-                  className="px-20 py-3 bg-transparent border border-zinc-600 rounded-full text-white font-normal text-2xl hover:bg-white/5 hover:border-zinc-500 transition-all tracking-wider"
-                  style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: '0.2em' }}
-                >
-                  {isPlaying ? "Stop Game" : "Stop"}
-                </button>
+                <div className="flex flex-col items-center gap-3">
+                  <button
+                    onClick={handleStop}
+                    className="px-20 py-3 bg-transparent border border-zinc-600 rounded-full text-white font-normal text-2xl hover:bg-white/5 hover:border-zinc-500 transition-all tracking-wider"
+                    style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: '0.2em' }}
+                  >
+                    {isPlaying ? "Stop Game" : "Stop"}
+                  </button>
+                </div>
               ) : isAutoLaunchingAfterInstall ? null : (
                 <div className="flex flex-col items-center gap-3">
                   <button
