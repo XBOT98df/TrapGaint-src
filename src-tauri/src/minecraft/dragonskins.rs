@@ -201,10 +201,12 @@ impl super::MinecraftLauncher {
     pub fn set_selected_cape_index(&self, cape_index: Option<i32>) -> Result<(), String> {
         let cape_index = cape_index.map(Self::normalize_selected_cape_index);
 
+        // A cape index is valid exactly when it maps to a bundled preset file,
+        // so new capes only need adding to `preset_cape_filename`.
         if let Some(index) = cape_index {
-            if !(0..=30).contains(&index) {
+            if Self::preset_cape_filename(index).is_none() {
                 return Err(format!(
-                    "Invalid cape index: {} (expected 0-30 or null)",
+                    "Invalid cape index: {} (no preset cape is mapped to it)",
                     index
                 ));
             }

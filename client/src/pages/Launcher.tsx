@@ -1624,6 +1624,8 @@ export default function Launcher() {
   const [installStatus, setInstallStatus] = useState("");
   const installInProgressRef = useRef(false);
   const [isLaunching, setIsLaunching] = useState(false);
+  // Blocks re-entry the instant Launch is clicked; state re-renders lag a tick behind.
+  const launchGuardRef = useRef(false);
   const [isAutoLaunchingAfterInstall, setIsAutoLaunchingAfterInstall] = useState(false);
   const launchOverrideRef = useRef<{
     version: string;
@@ -1634,6 +1636,14 @@ export default function Launcher() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [runningLoader, setRunningLoader] = useState<LoaderType | null>(null);
   const manualStopRef = useRef(false);
+
+  // Release the launch guard whenever the launch flow winds down (failure,
+  // manual stop, or the game reaching the running state).
+  useEffect(() => {
+    if (!isLaunching) {
+      launchGuardRef.current = false;
+    }
+  }, [isLaunching]);
   const checkIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const justInstalledVersionRef = useRef<string | null>(null); // Track recently installed version
   const [searchQuery] = useState("");
@@ -4587,6 +4597,13 @@ export default function Launcher() {
   }, [pendingMiscInstallVersionId, activeLoader, customMiscSelections, handleInstall]);
 
   const handleLaunch = async () => {
+    // One launch at a time: repeated clicks while the pre-launch checks run
+    // must not start a second copy of the game.
+    if (launchGuardRef.current || isPlaying) {
+      return;
+    }
+    launchGuardRef.current = true;
+
     const launchOverride = launchOverrideRef.current;
     if (launchOverride) {
       launchOverrideRef.current = null;
@@ -4601,13 +4618,21 @@ export default function Launcher() {
 
     if (!versionToLaunch || !username) {
       setIsAutoLaunchingAfterInstall(false);
+      launchGuardRef.current = false;
       return;
     }
     if (loaderToLaunch === "client" && !isTrapGaintClientVersion(versionToLaunch)) {
       setGameLogs([`[ERROR] TrapGaint Client supports Minecraft 1.16 through 26.1 only.`]);
       setIsAutoLaunchingAfterInstall(false);
+      launchGuardRef.current = false;
       return;
     }
+
+    // Flip the home screen into its launching state right away so the button
+    // reads Stop while the pre-launch checks below are still running.
+    setIsLaunching(true);
+    setRunningLoader(loaderToLaunch);
+    setLaunchProgress(0);
 
     const getTimestamp = () => {
       const now = new Date();
@@ -4658,6 +4683,10 @@ export default function Launcher() {
         console.log(`[Launch] Version ${versionToLaunch} not marked installed, triggering installation`);
         setGameLogs([`${getTimestamp()} Version not installed, starting installation...`]);
         setIsAutoLaunchingAfterInstall(false);
+        // Hand off to the installer: drop out of the launching state first so
+        // the install banner renders instead of a stuck Stop button.
+        setIsLaunching(false);
+        launchGuardRef.current = false;
         await handleInstall(versionToLaunch);
         return;
       }
@@ -4768,6 +4797,10 @@ export default function Launcher() {
           setGameLogs(prev => [...prev, `${getTimestamp()} ❌ Installation failed: ${installError}`]);
           setIsInstalling(false);
           setInstallProgress(0);
+          // Release the launching state too, otherwise the button stays on
+          // Stop forever after a failed install.
+          setIsLaunching(false);
+          launchGuardRef.current = false;
           return; // Don't continue to launch
         }
       } else {
@@ -5235,7 +5268,13 @@ export default function Launcher() {
     console.log('[Stop Button] Ending session and clearing activity...');
     await sessionTracker.endSession();
 
-    await launcher.stopGame();
+    // Stop can be pressed mid-launch, before a process exists. A failure here
+    // must not skip the state resets below or the UI stays stuck on Stop.
+    try {
+      await launcher.stopGame();
+    } catch (stopError) {
+      console.warn('[Stop Button] stopGame failed (likely no process yet):', stopError);
+    }
     setIsPlaying(false);
     setIsLaunching(false);
     setRunningLoader(null);
@@ -7331,15 +7370,15 @@ export default function Launcher() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.25, duration: 0.6, ease: [0.25, 0.46, 0.45, 0.94] }}
             >
-              {isAutoLaunchingAfterInstall || isLoaderBusy ? null : isPlaying && (runningLoader === activeLoader || runningLoader === 'modpacks') ? (
+              {isInstalling && isLoaderBusy ? null : (isPlaying || isLaunching) && (runningLoader === activeLoader || runningLoader === 'modpacks') ? (
                 <button
                   onClick={handleStop}
                   className="px-20 py-3 bg-transparent border border-zinc-600 rounded-full text-white font-normal text-2xl hover:bg-white/5 hover:border-zinc-500 transition-all tracking-wider"
                   style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: '0.2em' }}
                 >
-                  Stop Game
+                  {isPlaying ? "Stop Game" : "Stop"}
                 </button>
-              ) : (
+              ) : isAutoLaunchingAfterInstall ? null : (
                 <div className="flex flex-col items-center gap-3">
                   <button
                     onClick={(event) => {
