@@ -36,7 +36,7 @@ JAR="$(find_tool jar)" || {
 
 BYTE_BUDDY="$SCRIPT_DIR/byte-buddy-1.14.9.jar"
 [[ -f "$BYTE_BUDDY" ]] || { echo "error: missing $BYTE_BUDDY" >&2; exit 1; }
-for required in MANIFEST_CLIENT.MF ClientAgentLoader.java TrapGaintClientAgent.java HudMods.java NametagAgent.java assets trapgaint_assets nametag_assets; do
+for required in MANIFEST_CLIENT.MF ClientAgentLoader.java TrapGaintClientAgent.java HudMods.java NametagAgent.java CapeAnimator.java AnimatedCape.java assets trapgaint_assets nametag_assets; do
     [[ -e "$SCRIPT_DIR/$required" ]] || { echo "error: missing agent input $SCRIPT_DIR/$required" >&2; exit 1; }
 done
 
@@ -59,7 +59,8 @@ else
     JAVA8_FLAGS=(-source 8 -target 8)
 fi
 "$JAVAC" "${JAVA8_FLAGS[@]}" -cp "$BYTE_BUDDY" -d "$BUILD_DIR" \
-    ClientAgentLoader.java TrapGaintClientAgent.java HudMods.java NametagAgent.java
+    ClientAgentLoader.java TrapGaintClientAgent.java HudMods.java NametagAgent.java \
+    CapeAnimator.java AnimatedCape.java
 
 echo "[2/3] Packaging JAR..."
 rm -f "$OUTPUT_JAR"

@@ -494,57 +494,104 @@ where
     .await
 }
 
-/// Download libraries in parallel
-pub async fn download_libraries_parallel<F>(
-    libraries: &[&serde_json::Value],
-    libraries_dir: &PathBuf,
-    progress_callback: F,
-    base_progress: f32,
-    progress_range: f32,
-) -> (usize, usize)
-where
-    F: Fn(f32, String) + Send + Sync,
-{
-    let mut tasks = Vec::new();
-
-    // Determine current OS
+/// The OS name Mojang's library `rules` use for this platform.
+pub fn manifest_os_name() -> &'static str {
     #[cfg(target_os = "windows")]
-    let current_os = "windows";
+    {
+        "windows"
+    }
     #[cfg(target_os = "macos")]
-    let current_os = "osx";
+    {
+        "osx"
+    }
     #[cfg(target_os = "linux")]
-    let current_os = "linux";
+    {
+        "linux"
+    }
+}
 
-    for lib in libraries {
-        // Check rules
-        let mut allowed = true;
-        if let Some(rules) = lib.get("rules") {
-            if let Some(rules_arr) = rules.as_array() {
-                allowed = false;
-                for rule in rules_arr {
-                    let action = rule["action"].as_str().unwrap_or("allow");
-                    if let Some(os) = rule.get("os") {
-                        if let Some(name) = os["name"].as_str() {
-                            if name == current_os && action == "allow" {
-                                allowed = true;
-                            } else if name == current_os && action == "disallow" {
-                                allowed = false;
-                                break;
-                            }
-                        }
-                    } else if action == "allow" {
-                        allowed = true;
-                    }
+/// Mojang's per-OS library filter: an entry that carries `rules` is used only when
+/// they resolve to `allow` for this platform. Entries without `rules` always apply.
+pub fn library_allowed_on_this_os(lib: &serde_json::Value) -> bool {
+    let current_os = manifest_os_name();
+    let rules = match lib.get("rules").and_then(|r| r.as_array()) {
+        Some(rules) => rules,
+        None => return true,
+    };
+
+    let mut allowed = false;
+    for rule in rules {
+        let action = rule["action"].as_str().unwrap_or("allow");
+        if let Some(os) = rule.get("os") {
+            if let Some(name) = os["name"].as_str() {
+                if name == current_os && action == "allow" {
+                    allowed = true;
+                } else if name == current_os && action == "disallow" {
+                    return false;
                 }
             }
+        } else if action == "allow" {
+            allowed = true;
+        }
+    }
+    allowed
+}
+
+/// True for a legacy natives-only entry: `downloads.classifiers` with no
+/// `downloads.artifact` (LWJGL 2 / JInput / Twitch on 1.8 through 1.16).
+///
+/// Such a library has no plain jar at all. The natives step downloads the
+/// classifier that matches this machine and unpacks the shared objects, and the
+/// jar itself is never a classpath entry, so the library downloader has nothing
+/// to fetch for it. Sending it to the Maven-coordinate branch instead asks every
+/// repository for `<artifact>-<version>.jar`, which does not exist — the 404 was
+/// counted as a failed library and aborted the whole install (vanilla 1.12.2,
+/// 1.8.9 and 1.8 could never finish installing).
+pub fn is_natives_only_library(lib: &serde_json::Value) -> bool {
+    match lib.get("downloads") {
+        Some(downloads) => {
+            downloads.get("artifact").is_none() && downloads.get("classifiers").is_some()
+        }
+        None => false,
+    }
+}
+
+/// True when an `artifact` block carries no usable URL. Loader installers list the
+/// jars they build on this machine with `"url": ""` (Forge does this for its patched
+/// client jar), so there is nothing to fetch and a blank URL must never be treated
+/// as a failed download.
+pub fn artifact_is_locally_provided(artifact: &serde_json::Value) -> bool {
+    artifact
+        .get("url")
+        .and_then(|u| u.as_str())
+        .map(|url| url.trim().is_empty())
+        .unwrap_or(true)
+}
+
+/// Work out which library files still have to be fetched. Split out of
+/// `download_libraries_parallel` so the manifest shape handling can be tested
+/// without touching the network.
+pub fn plan_library_tasks(
+    libraries: &[&serde_json::Value],
+    libraries_dir: &PathBuf,
+) -> Vec<DownloadTask> {
+    let mut tasks = Vec::new();
+
+    for lib in libraries {
+        if !library_allowed_on_this_os(lib) {
+            continue;
         }
 
-        if !allowed {
+        // Natives are the natives step's job; there is no jar to download here.
+        if is_natives_only_library(lib) {
             continue;
         }
 
         // New format: downloads.artifact
         if let Some(artifact) = lib.get("downloads").and_then(|d| d.get("artifact")) {
+            if artifact_is_locally_provided(artifact) {
+                continue;
+            }
             if let (Some(url), Some(path)) = (artifact["url"].as_str(), artifact["path"].as_str()) {
                 // Convert forward slashes to platform-specific path separators
                 let normalized_path = path.replace('/', std::path::MAIN_SEPARATOR_STR);
@@ -568,7 +615,7 @@ where
                 }
             }
         }
-        // Old format: Maven coordinates
+        // Old format: Maven coordinates (Fabric/Quilt/old Forge ship no `downloads`)
         else if let Some(name) = lib.get("name").and_then(|n| n.as_str()) {
             let parts: Vec<&str> = name.split(':').collect();
             if parts.len() >= 3 {
@@ -629,6 +676,22 @@ where
         }
     }
 
+    tasks
+}
+
+/// Download libraries in parallel
+pub async fn download_libraries_parallel<F>(
+    libraries: &[&serde_json::Value],
+    libraries_dir: &PathBuf,
+    progress_callback: F,
+    base_progress: f32,
+    progress_range: f32,
+) -> (usize, usize)
+where
+    F: Fn(f32, String) + Send + Sync,
+{
+    let tasks = plan_library_tasks(libraries, libraries_dir);
+
     // Use higher concurrency for libraries (16 concurrent downloads)
     download_parallel(
         tasks,
@@ -639,4 +702,176 @@ where
         "Downloading libraries",
     )
     .await
+}
+
+#[cfg(test)]
+mod library_plan_tests {
+    use super::*;
+
+    /// A directory that does not exist, so every eligible library counts as missing
+    /// and the planner's shape handling is what the assertions observe.
+    fn empty_libraries_dir() -> PathBuf {
+        PathBuf::from("/nonexistent-trapgaint-libraries-for-tests")
+    }
+
+    fn plan(libs: &[serde_json::Value]) -> Vec<DownloadTask> {
+        let refs: Vec<&serde_json::Value> = libs.iter().collect();
+        plan_library_tasks(&refs, &empty_libraries_dir())
+    }
+
+    /// Verbatim from vanilla 1.12.2: classifiers and a `natives` map, no `artifact`.
+    fn legacy_natives_only() -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({
+                "name": "org.lwjgl.lwjgl:lwjgl-platform:2.9.2-nightly-20140822",
+                "natives": {"linux": "natives-linux", "osx": "natives-osx", "windows": "natives-windows"},
+                "rules": [{"action": "allow", "os": {"name": "osx"}}],
+                "downloads": {"classifiers": {
+                    "natives-linux": {"path": "org/lwjgl/lwjgl/lwjgl-platform/2.9.2-nightly-20140822/lwjgl-platform-2.9.2-nightly-20140822-natives-linux.jar", "sha1": "aa", "url": "https://libraries.minecraft.net/x-linux.jar"},
+                    "natives-osx": {"path": "org/lwjgl/lwjgl/lwjgl-platform/2.9.2-nightly-20140822/lwjgl-platform-2.9.2-nightly-20140822-natives-osx.jar", "sha1": "bb", "url": "https://libraries.minecraft.net/x-osx.jar"},
+                    "natives-windows": {"path": "org/lwjgl/lwjgl/lwjgl-platform/2.9.2-nightly-20140822/lwjgl-platform-2.9.2-nightly-20140822-natives-windows.jar", "sha1": "cc", "url": "https://libraries.minecraft.net/x-windows.jar"}
+                }}
+            }),
+            serde_json::json!({
+                "name": "net.java.jinput:jinput-platform:2.0.5",
+                "natives": {"linux": "natives-linux", "osx": "natives-osx", "windows": "natives-windows"},
+                "downloads": {"classifiers": {
+                    "natives-osx": {"path": "net/java/jinput/jinput-platform/2.0.5/jinput-platform-2.0.5-natives-osx.jar", "sha1": "dd", "url": "https://libraries.minecraft.net/j-osx.jar"}
+                }}
+            }),
+            // 1.8/1.8.9 ship this one with no classifier for macOS at all.
+            serde_json::json!({
+                "name": "tv.twitch:twitch-external-platform:4.5",
+                "natives": {"windows": "natives-windows-${arch}"},
+                "downloads": {"classifiers": {
+                    "natives-windows-32": {"path": "tv/twitch/twitch-external-platform/4.5/twitch-external-platform-4.5-natives-windows-32.jar", "sha1": "ee", "url": "https://libraries.minecraft.net/t-32.jar"},
+                    "natives-windows-64": {"path": "tv/twitch/twitch-external-platform/4.5/twitch-external-platform-4.5-natives-windows-64.jar", "sha1": "ff", "url": "https://libraries.minecraft.net/t-64.jar"}
+                }}
+            }),
+        ]
+    }
+
+    #[test]
+    fn legacy_natives_only_libraries_are_never_guessed_as_plain_jars() {
+        for lib in legacy_natives_only() {
+            assert!(
+                is_natives_only_library(&lib),
+                "{} should be recognised as natives-only",
+                lib["name"]
+            );
+        }
+        // No task at all: these have no plain jar, and asking for one 404s and used
+        // to abort the install of every version from 1.8 to 1.16.
+        assert!(
+            plan(&legacy_natives_only()).is_empty(),
+            "natives-only libraries must not produce download tasks"
+        );
+    }
+
+    #[test]
+    fn modern_artifact_library_is_planned_from_its_own_url() {
+        let libs = vec![serde_json::json!({
+            "name": "com.mojang:patchy:1.3.9",
+            "downloads": {"artifact": {
+                "path": "com/mojang/patchy/1.3.9/patchy-1.3.9.jar",
+                "sha1": "aaaabbbbccccddddeeeeffff0000111122223333",
+                "url": "https://libraries.minecraft.net/com/mojang/patchy/1.3.9/patchy-1.3.9.jar"
+            }}
+        })];
+        let tasks = plan(&libs);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            tasks[0].url,
+            "https://libraries.minecraft.net/com/mojang/patchy/1.3.9/patchy-1.3.9.jar"
+        );
+        assert_eq!(
+            tasks[0].expected_sha1.as_deref(),
+            Some("aaaabbbbccccddddeeeeffff0000111122223333")
+        );
+        assert!(tasks[0]
+            .path
+            .ends_with("com/mojang/patchy/1.3.9/patchy-1.3.9.jar"));
+    }
+
+    #[test]
+    fn library_with_both_artifact_and_classifiers_still_fetches_its_artifact() {
+        // 1.12.2's lwjgl-platform:2.9.4-nightly-20150209 shape: the natives step takes
+        // the classifiers, the artifact is a normal classpath jar.
+        let libs = vec![serde_json::json!({
+            "name": "ca.weblite:java-objc-bridge:1.0.0",
+            "natives": {"osx": "natives-osx"},
+            "downloads": {
+                "artifact": {
+                    "path": "ca/weblite/java-objc-bridge/1.0.0/java-objc-bridge-1.0.0.jar",
+                    "url": "https://libraries.minecraft.net/ca/weblite/java-objc-bridge/1.0.0/java-objc-bridge-1.0.0.jar"
+                },
+                "classifiers": {
+                    "natives-osx": {"path": "ca/weblite/java-objc-bridge/1.0.0/java-objc-bridge-1.0.0-natives-osx.jar", "url": "https://libraries.minecraft.net/n.jar"}
+                }
+            }
+        })];
+        assert!(!is_natives_only_library(&libs[0]));
+        let tasks = plan(&libs);
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks[0].url.ends_with("java-objc-bridge-1.0.0.jar"));
+    }
+
+    #[test]
+    fn maven_only_library_keeps_its_repository_fallbacks() {
+        // Fabric/Quilt/old Forge: a name and a repository, no `downloads` block.
+        let libs = vec![serde_json::json!({
+            "name": "net.fabricmc:tiny-mappings-parser:0.3.0+build.17",
+            "url": "https://maven.fabricmc.net/"
+        })];
+        let tasks = plan(&libs);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            tasks[0].url,
+            "https://maven.fabricmc.net/net/fabricmc/tiny-mappings-parser/0.3.0+build.17/tiny-mappings-parser-0.3.0+build.17.jar"
+        );
+        assert_eq!(tasks[0].fallback_urls.len(), 3);
+    }
+
+    #[test]
+    fn library_ruled_out_for_this_os_is_skipped() {
+        let libs = vec![serde_json::json!({
+            "name": "example:only-elsewhere:1.0",
+            "rules": [{"action": "allow", "os": {"name": "some-other-os"}}],
+            "downloads": {"artifact": {"path": "example/only-elsewhere/1.0/only-elsewhere-1.0.jar", "url": "https://example.invalid/only-elsewhere-1.0.jar"}}
+        })];
+        assert!(!library_allowed_on_this_os(&libs[0]));
+        assert!(plan(&libs).is_empty());
+    }
+
+    #[test]
+    fn library_without_rules_applies_everywhere() {
+        let lib = serde_json::json!({"name": "com.mojang:patchy:1.3.9"});
+        assert!(library_allowed_on_this_os(&lib));
+    }
+
+    #[test]
+    fn locally_built_forge_jar_is_not_a_download() {
+        // Forge's own version JSON: the patched client jar it produces during install
+        // is listed with a blank URL. Nothing can be fetched for it.
+        let libs = vec![serde_json::json!({
+            "name": "net.minecraftforge:forge:1.21.11-61.1.0:client",
+            "downloads": {"artifact": {
+                "path": "net/minecraftforge/forge/1.21.11-61.1.0/forge-1.21.11-61.1.0-client.jar",
+                "url": ""
+            }}
+        })];
+        assert!(artifact_is_locally_provided(
+            &libs[0]["downloads"]["artifact"]
+        ));
+        assert!(plan(&libs).is_empty());
+    }
+
+    #[test]
+    fn artifact_with_a_real_url_is_not_treated_as_local() {
+        let artifact = serde_json::json!({
+            "path": "com/mojang/patchy/1.3.9/patchy-1.3.9.jar",
+            "url": "https://libraries.minecraft.net/com/mojang/patchy/1.3.9/patchy-1.3.9.jar"
+        });
+        assert!(!artifact_is_locally_provided(&artifact));
+    }
 }

@@ -10,6 +10,8 @@
     "MixinEntityFreelook",
     "MixinCameraFreelook",
     "MixinInGameHud",
+    "MixinExperienceBar",
+    "MixinExperienceLevel",
     "MixinInGameOverlayRendererClearWater",
     "MixinPlayerEntity",
     "MixinClientPlayerEntity",

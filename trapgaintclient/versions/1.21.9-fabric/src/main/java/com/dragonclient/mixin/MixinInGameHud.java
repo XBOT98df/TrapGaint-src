@@ -1,6 +1,7 @@
 package com.dragonclient.mixin;
 
 import com.dragonclient.DragonClientMod;
+import com.dragonclient.config.VanillaHudLayout;
 import com.dragonclient.module.movement.FreelookModule;
 import com.dragonclient.module.visual.CustomCrosshairModule;
 import com.dragonclient.module.visual.HitColorModule;
@@ -8,6 +9,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.hud.InGameHud;
 import net.minecraft.client.render.RenderTickCounter;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.hit.HitResult;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -40,6 +42,74 @@ public class MixinInGameHud {
         } catch (Exception e) {
             DragonClientMod.LOGGER.error("Error rendering HUD", e);
         }
+    }
+
+    @Inject(method = "renderHotbar", at = @At("HEAD"))
+    private void dragonclient$moveHotbarHead(DrawContext context, RenderTickCounter tickCounter, CallbackInfo ci) {
+        VanillaHudLayout.push(context, VanillaHudLayout.Element.HOTBAR);
+    }
+
+    @Inject(method = "renderHotbar", at = @At("RETURN"))
+    private void dragonclient$moveHotbarReturn(DrawContext context, RenderTickCounter tickCounter, CallbackInfo ci) {
+        VanillaHudLayout.pop(context);
+    }
+
+    @Inject(method = "renderHealthBar", at = @At("HEAD"))
+    private void dragonclient$moveHealthHead(
+        DrawContext context,
+        PlayerEntity player,
+        int x,
+        int y,
+        int lines,
+        int regeneratingHeartIndex,
+        float maxHealth,
+        int lastHealth,
+        int health,
+        int absorption,
+        boolean blinking,
+        CallbackInfo ci
+    ) {
+        VanillaHudLayout.push(context, VanillaHudLayout.Element.HEALTH);
+    }
+
+    @Inject(method = "renderHealthBar", at = @At("RETURN"))
+    private void dragonclient$moveHealthReturn(
+        DrawContext context,
+        PlayerEntity player,
+        int x,
+        int y,
+        int lines,
+        int regeneratingHeartIndex,
+        float maxHealth,
+        int lastHealth,
+        int health,
+        int absorption,
+        boolean blinking,
+        CallbackInfo ci
+    ) {
+        VanillaHudLayout.pop(context);
+    }
+
+    @Inject(method = "renderFood", at = @At("HEAD"))
+    private void dragonclient$moveHungerHead(
+        DrawContext context,
+        PlayerEntity player,
+        int top,
+        int right,
+        CallbackInfo ci
+    ) {
+        VanillaHudLayout.push(context, VanillaHudLayout.Element.HUNGER);
+    }
+
+    @Inject(method = "renderFood", at = @At("RETURN"))
+    private void dragonclient$moveHungerReturn(
+        DrawContext context,
+        PlayerEntity player,
+        int top,
+        int right,
+        CallbackInfo ci
+    ) {
+        VanillaHudLayout.pop(context);
     }
 
     @Inject(method = "renderCrosshair", at = @At("HEAD"), cancellable = true, require = 0)

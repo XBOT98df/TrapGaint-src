@@ -80,7 +80,6 @@ import { NoModsFound } from "@/components/ui/retro-tv-error";
 import { FollowerPointerCard } from "@/components/ui/following-pointer";
 import AnimatedSwitch from "@/components/ui/animated-switch";
 import { FigmaSwitch } from "@/components/ui/figma-switch";
-import { LaunchLines } from "@/components/ui/launch-lines";
 import { AppleSpotlight } from "@/components/ui/apple-spotlight";
 import type { VoiceCommand } from "@/hooks/useVoiceAssistant";
 import AnimatedLoadingSkeleton from "@/components/ui/animated-loading-skeleton";
@@ -994,6 +993,9 @@ const CAPE_OPTIONS = [
   { index: 29, name: "SkinMC 155622", image: "/capes/SkinMC-Cape-155622.png" },
   { index: 30, name: "SkinMC 155769", image: "/capes/SkinMC-Cape-155769.png" },
   { index: 31, name: "Adobe Express", image: "/capes/Adobe Express - file.png" },
+  { index: 32, name: "Menace", image: "/capes/menace.gif" },
+  { index: 33, name: "Moonlight Trail", image: "/capes/moonlight_trail.gif" },
+  { index: 34, name: "New Years", image: "/capes/new_years.gif" },
 ] as const;
 
 const CAPE_INDEX_ALIASES: Record<number, number> = {
@@ -1812,7 +1814,6 @@ export default function Launcher() {
   const [showRepairDialog, setShowRepairDialog] = useState(false);
   const [repairIssueType, setRepairIssueType] = useState<"corrupted" | "missing_files" | "font_error" | "crash" | "unknown">("unknown");
   const [repairIssueDetails, setRepairIssueDetails] = useState<string | undefined>(undefined);
-  const [triggerLaunchLines, setTriggerLaunchLines] = useState(false);
   const [starBrightness, setStarBrightness] = useState(1);
   const [launchButtonFills, setLaunchButtonFills] = useState<Array<{ id: number; x: number; y: number; size: number }>>([]);
   const miscModpackRequestIdRef = useRef(0);
@@ -4782,13 +4783,6 @@ export default function Launcher() {
     // Launch the game without Dynamic Island notification
     console.log("Launching", versionToLaunch);
 
-    // Trigger launch lines immediately on launch click (force retrigger each time)
-    setTriggerLaunchLines(false);
-    setTimeout(() => {
-      setTriggerLaunchLines(true);
-      setTimeout(() => setTriggerLaunchLines(false), 2100);
-    }, 0);
-
       setTimeout(async () => {
         // Auto-launch phase is done; switch back to normal launch UI
         setIsAutoLaunchingAfterInstall(false);
@@ -7121,7 +7115,7 @@ export default function Launcher() {
     const spiralImages = [...localImages, ...localImages.slice(0, 4)];
 
     return (
-      <div className="flex-1 flex flex-col relative overflow-hidden bg-[#09090b]">
+      <div className="flex-1 flex flex-col relative overflow-hidden bg-black">
         {/* The Spiral Gallery */}
         <SpiralGallery images={spiralImages} />
       </div>
@@ -7133,7 +7127,7 @@ export default function Launcher() {
     return (
       <div className="absolute inset-0 flex flex-col">
         {/* Full screen hero */}
-        <div className="relative flex-1 overflow-hidden bg-[#09090b]">
+        <div className="relative flex-1 overflow-hidden bg-black">
 
           {/* Background - Image for all loaders */}
           <div className="absolute inset-x-0 top-0 h-[55%]">
@@ -7148,13 +7142,14 @@ export default function Launcher() {
                       animate={{ opacity: 0.85 }}
                       exit={{ opacity: 0 }}
                       transition={{ duration: 0.5, ease: [0.25, 0.46, 0.45, 0.94] }}
-                      className="absolute inset-0 bg-cover bg-center grayscale"
+                      className={`absolute inset-0 ${activeLoader !== 'client' ? 'bg-cover bg-center' : ''} grayscale`}
                       style={{
-                        backgroundImage: `url(${currentWallpaper})`,
-                        backgroundSize: 'cover',
+                        ...(activeLoader !== 'client' ? { backgroundImage: `url(${currentWallpaper})`, backgroundSize: 'cover' } : {}),
                         zIndex: 1,
                       }}
-                    />
+                    >
+                      {activeLoader === 'client' && <video src="/gif.mp4" autoPlay loop muted playsInline className="w-full h-full object-cover object-[center_90%]" />}
+                    </motion.div>
                   )}
                 </AnimatePresence>
                 {/* Dimmed version as base during launch */}
@@ -7166,13 +7161,14 @@ export default function Launcher() {
                       animate={{ opacity: 0.25 }}
                       exit={{ opacity: 0 }}
                       transition={{ duration: 0.4, ease: [0.25, 0.46, 0.45, 0.94] }}
-                      className="absolute inset-0 bg-cover bg-center"
+                      className={`absolute inset-0 ${activeLoader !== 'client' ? 'bg-cover bg-center' : ''}`}
                       style={{
-                        backgroundImage: `url(${currentWallpaper})`,
-                        backgroundSize: 'cover',
+                        ...(activeLoader !== 'client' ? { backgroundImage: `url(${currentWallpaper})`, backgroundSize: 'cover' } : {}),
                         zIndex: 1,
                       }}
-                    />
+                    >
+                      {activeLoader === 'client' && <video src="/gif.mp4" autoPlay loop muted playsInline className="w-full h-full object-cover object-[center_90%]" />}
+                    </motion.div>
                   )}
                 </AnimatePresence>
                 {/* Color version with smooth crossfade and clip mask */}
@@ -7186,10 +7182,9 @@ export default function Launcher() {
                   transition={{ 
                     opacity: { duration: 0.8, ease: [0.16, 1, 0.3, 1] }
                   }}
-                  className="absolute inset-0 bg-cover bg-center"
+                  className={`absolute inset-0 ${activeLoader !== 'client' ? 'bg-cover bg-center' : ''}`}
                   style={{
-                    backgroundImage: `url(${currentWallpaper})`,
-                    backgroundSize: 'cover',
+                    ...(activeLoader !== 'client' ? { backgroundImage: `url(${currentWallpaper})`, backgroundSize: 'cover' } : {}),
                     clipPath: (isInstalling || isLaunching)
                       ? `inset(0 ${100 - (isInstalling ? installProgress : launchProgress)}% 0 0)` 
                       : 'inset(0 0 0 0)',
@@ -7201,7 +7196,9 @@ export default function Launcher() {
                         ? 'hue-rotate(320deg) saturate(1.2)'
                         : 'none'
                   }}
-                />
+                >
+                  {activeLoader === 'client' && <video src="/gif.mp4" autoPlay loop muted playsInline className="w-full h-full object-cover object-[center_90%]" />}
+                </motion.div>
               </>
 
             {/* Smooth gradient fade to dark - like Zimoxy */}
@@ -7209,8 +7206,8 @@ export default function Launcher() {
               className="absolute inset-0"
               style={{
                 background: (activeLoader === 'quilt' || activeLoader === 'client')
-                  ? 'linear-gradient(to bottom, transparent 0%, transparent 20%, rgba(9,9,11,0.5) 50%, rgba(9,9,11,0.9) 80%, #09090b 100%)'
-                  : 'linear-gradient(to bottom, transparent 0%, transparent 40%, rgba(9,9,11,0.4) 65%, rgba(9,9,11,0.8) 85%, #09090b 100%)',
+                  ? 'linear-gradient(to bottom, transparent 0%, transparent 20%, rgba(0,0,0,0.5) 50%, rgba(0,0,0,0.9) 80%, #000000 100%)'
+                  : 'linear-gradient(to bottom, transparent 0%, transparent 40%, rgba(0,0,0,0.4) 65%, rgba(0,0,0,0.8) 85%, #000000 100%)',
                 zIndex: 4
               }}
             />
@@ -7257,8 +7254,8 @@ export default function Launcher() {
 
           {/* Content - Centered */}
           <div className="relative z-10 h-full flex flex-col items-center justify-center px-8">
-            {/* Logo/Icon - hidden during install + post-install auto-launch only */}
-            {!((isInstalling && isLoaderBusy) || isAutoLaunchingAfterInstall) && (
+            {/* Logo/Icon - hidden whenever the big install/launch word is on screen */}
+            {!(isLoaderBusy || isAutoLaunchingAfterInstall) && (
               <motion.div
                 initial={{ opacity: 0, y: -15, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -7289,7 +7286,7 @@ export default function Launcher() {
 
 
             {/* Banner Install/Launch Progress */}
-            {(isLoaderBusy && isInstalling) || isAutoLaunchingAfterInstall ? (
+            {isLoaderBusy || isAutoLaunchingAfterInstall ? (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
@@ -7302,7 +7299,7 @@ export default function Launcher() {
                     className="text-[5rem] md:text-[6.5rem] text-zinc-100 font-semibold tracking-wide"
                     style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: "0.04em" }}
                   >
-                    {isAutoLaunchingAfterInstall ? "Launching" : `${Math.round(bannerLineProgress)}%`}
+                    {isAutoLaunchingAfterInstall || isLaunching ? "Launching" : `${Math.round(bannerLineProgress)}%`}
                   </p>
                 </div>
               </motion.div>
@@ -7316,10 +7313,8 @@ export default function Launcher() {
               className="text-center mb-4"
             >
               <h1 className="text-4xl md:text-5xl font-normal text-white tracking-wide" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
-                {isAutoLaunchingAfterInstall ? null :
-                isInstalling && (runningLoader === activeLoader || runningLoader === 'modpacks') ? null :
-                  isLaunching && (runningLoader === activeLoader || runningLoader === 'modpacks') ? "Launching Game..." :
-                    isPlaying && (runningLoader === activeLoader || runningLoader === 'modpacks') ? "Game is Running" :
+                {isAutoLaunchingAfterInstall || isLoaderBusy ? null :
+                  isPlaying && (runningLoader === activeLoader || runningLoader === 'modpacks') ? "Game is Running" :
                       <motion.span
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
@@ -7336,15 +7331,7 @@ export default function Launcher() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.25, duration: 0.6, ease: [0.25, 0.46, 0.45, 0.94] }}
             >
-              {isAutoLaunchingAfterInstall ? null : isLoaderBusy && isInstalling ? null : isLoaderBusy && isLaunching ? (
-                <button
-                  disabled
-                  className="px-20 py-3 bg-transparent border border-zinc-600 rounded-full font-normal text-2xl cursor-not-allowed tracking-wider"
-                  style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: '0.2em' }}
-                >
-                  <ShiningText text="Launching..." className="text-2xl" duration={1.5} />
-                </button>
-              ) : isPlaying && (runningLoader === activeLoader || runningLoader === 'modpacks') ? (
+              {isAutoLaunchingAfterInstall || isLoaderBusy ? null : isPlaying && (runningLoader === activeLoader || runningLoader === 'modpacks') ? (
                 <button
                   onClick={handleStop}
                   className="px-20 py-3 bg-transparent border border-zinc-600 rounded-full text-white font-normal text-2xl hover:bg-white/5 hover:border-zinc-500 transition-all tracking-wider"
@@ -10599,28 +10586,6 @@ export default function Launcher() {
 
   return (
     <TooltipProvider>
-      {/* Launch Lines Effect */}
-      <LaunchLines 
-        trigger={triggerLaunchLines}
-        progress={isLoaderBusy && (isInstalling || isLaunching) ? bannerLineProgress : 0}
-        primaryColor={
-          activeLoader === 'vanilla' ? 'rgba(34,197,94,1)' :
-          activeLoader === 'forge' ? 'rgba(249,115,22,1)' :
-          activeLoader === 'fabric' ? 'rgba(245,158,11,1)' :
-          activeLoader === 'quilt' ? 'rgba(168,85,247,1)' :
-          activeLoader === 'client' ? 'rgba(255,255,255,1)' :
-          activeLoader === 'dragon' ? 'rgba(59,130,246,1)' :
-          activeLoader === 'misc' ? 'rgba(236,72,153,1)' :
-          'rgba(59,130,246,1)'
-        }
-        secondaryColor="rgba(255,255,255,1)"
-        onStarReached={() => {
-          console.log('Star reached callback fired! Setting brightness to 5');
-          // Brighten the star and keep it bright (don't reset)
-          setStarBrightness(5);
-        }}
-      />
-      
       {/* Dynamic Island - Fixed Overlay */}
       {/* Dynamic Island - Only show when there are active states */}
       {dynamicIsland.states.length > 0 && (
@@ -10636,7 +10601,7 @@ export default function Launcher() {
         </div>
       )}
       
-      <div className="flex flex-col h-screen bg-[#09090b] overflow-hidden relative">
+      <div className="flex flex-col h-screen bg-black overflow-hidden relative">
         {/* Personal info chip — absolutely anchored to the very top of the screen */}
         <div
           className={`absolute left-1/2 -translate-x-1/2 z-[130] transition-opacity duration-300 ${isInstalling ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}

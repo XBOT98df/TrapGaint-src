@@ -36,7 +36,7 @@ JAVA="$(find_tool java)" || {
 
 BYTE_BUDDY="$SCRIPT_DIR/byte-buddy-1.14.9.jar"
 for required in "$BYTE_BUDDY" MANIFEST_NAMETAG.MF NametagAgent.java \
-        NametagAgentLoader.java AgentJarVerifier.java nametag_assets; do
+        NametagAgentLoader.java CapeAnimator.java AgentJarVerifier.java nametag_assets; do
     [[ -e "$required" ]] || { echo "error: missing build input $required" >&2; exit 1; }
 done
 
@@ -59,7 +59,7 @@ mkdir -p "$CLASSES" "$DEPENDENCY" "$VERIFIER"
 (cd "$DEPENDENCY" && "$JAR" xf "$BYTE_BUDDY")
 "$JAVAC" "${JAVA8_FLAGS[@]}" -d "$VERIFIER" AgentJarVerifier.java
 "$JAVAC" "${JAVA8_FLAGS[@]}" -cp "$BYTE_BUDDY" -d "$CLASSES" \
-    NametagAgent.java NametagAgentLoader.java
+    NametagAgent.java NametagAgentLoader.java CapeAnimator.java
 
 # NametagAgent uses Byte Buddy's shaded ASM only. Packaging the complete
 # Byte Buddy API duplicates runtimes and can cause bootstrap loader collisions.

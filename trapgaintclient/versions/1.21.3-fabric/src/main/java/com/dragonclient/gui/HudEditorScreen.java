@@ -1,308 +1,268 @@
 package com.dragonclient.gui;
 
 import com.dragonclient.DragonClientMod;
+import com.dragonclient.config.VanillaHudLayout;
 import com.dragonclient.module.Module;
 import com.dragonclient.module.hud.HudModule;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.text.Text;
-import net.minecraft.util.Identifier;
-
-import java.io.FileWriter;
-import java.io.PrintWriter;
-import java.nio.file.Paths;
 
 public class HudEditorScreen extends Screen {
-    private static PrintWriter debugLog;
     private static final int HUD_REFERENCE_GUI_SCALE = 2;
-    private HudModule selectedModule = null;
-    private int dragOffsetX = 0;
-    private int dragOffsetY = 0;
-    private static final Identifier DRAGON_LOGO = Identifier.of("dragonclient", "textures/gui/new-dragon.png");
-    
-    static {
-        try {
-            String logPath = Paths.get(System.getProperty("user.home"), "hud-editor-debug.log").toString();
-            debugLog = new PrintWriter(new FileWriter(logPath, false), true); // false = overwrite each session
-            debugLog.println("=== HUD Editor Debug Log Started ===");
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
+    private static final int OUTLINE_THICKNESS = 1;
+
+    private HudModule selectedModule;
+    private VanillaHudLayout.Element selectedVanillaElement;
+    private boolean draggingVanilla;
+    private int dragOffsetX;
+    private int dragOffsetY;
 
     public HudEditorScreen() {
         super(Text.literal("HUD Editor"));
-        if (debugLog != null) {
-            debugLog.println("=== HudEditorScreen created ===");
-            debugLog.flush();
-        }
     }
-    
+
     @Override
-    protected void init() {
-        super.init();
-        if (debugLog != null) {
-            debugLog.println("=== HudEditorScreen init() called ===");
-            debugLog.println("  Screen size: " + this.width + "x" + this.height);
-            debugLog.flush();
-        }
+    public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
+        // Keep the live game visible while arranging HUD elements.
     }
 
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        // Don't draw background - let HUD elements show clearly
-        
         MinecraftClient client = MinecraftClient.getInstance();
-        
         float hudScale = getHudReferenceScale(client);
         int transformedMouseX = Math.round(mouseX / hudScale);
         int transformedMouseY = Math.round(mouseY / hudScale);
-        
-        if (debugLog != null) {
-            debugLog.println("RENDER: screenWidth=" + this.width + " screenHeight=" + this.height);
-            debugLog.println("  mouseX=" + mouseX + " mouseY=" + mouseY + " hudScale=" + hudScale);
-            debugLog.println("  transformedMouseX=" + transformedMouseX + " transformedMouseY=" + transformedMouseY);
-        }
-        
-        // Handle dragging in render loop
+
         if (selectedModule != null && selectedModule.isDragging()) {
-            int newX = transformedMouseX - dragOffsetX;
-            int newY = transformedMouseY - dragOffsetY;
-            
-            selectedModule.setX(newX);
-            selectedModule.setY(newY);
+            selectedModule.setX(transformedMouseX - dragOffsetX);
+            selectedModule.setY(transformedMouseY - dragOffsetY);
         }
-        
+        if (selectedVanillaElement != null && draggingVanilla) {
+            VanillaHudLayout.setPosition(
+                selectedVanillaElement,
+                mouseX - dragOffsetX,
+                mouseY - dragOffsetY,
+                width,
+                height
+            );
+        }
+
         var matrices = context.getMatrices();
         matrices.push();
         matrices.scale(hudScale, hudScale, 1.0f);
-        
-        // Render all HUD modules with scaling (same as HudRenderer does in-game)
-        int moduleCount = 0;
         for (Module module : DragonClientMod.getInstance().getModuleManager().getEnabledModules()) {
-            if (module instanceof HudModule) {
-                HudModule hudModule = (HudModule) module;
-                moduleCount++;
-                
-                if (debugLog != null) {
-                    debugLog.println("  Module " + moduleCount + ": " + hudModule.getName() + 
-                                   " x=" + hudModule.getX() + " y=" + hudModule.getY() + 
-                                   " w=" + hudModule.getWidth() + " h=" + hudModule.getHeight() +
-                                   " scale=" + hudModule.getScale() + " selected=" + (hudModule == selectedModule));
-                }
-                
-                // Apply module-specific scaling (same as HudRenderer)
+            if (module instanceof HudModule hudModule) {
                 matrices.push();
-                
-                float moduleScale = hudModule.getScale();
-                matrices.translate((float)hudModule.getX(), (float)hudModule.getY(), 0f);
-                matrices.scale(moduleScale, moduleScale, 1.0f);
-                matrices.translate((float)-hudModule.getX(), (float)-hudModule.getY(), 0f);
-                
-                // Render the HUD module
+                matrices.translate(hudModule.getX(), hudModule.getY(), 0.0f);
+                matrices.scale(hudModule.getScale(), hudModule.getScale(), 1.0f);
+                matrices.translate(-hudModule.getX(), -hudModule.getY(), 0.0f);
                 hudModule.render(context, delta);
-                
                 matrices.pop();
             }
         }
-        
-        if (debugLog != null) {
-            debugLog.println("  Total HUD modules rendered: " + moduleCount);
-            debugLog.flush();
-        }
-        
         matrices.pop();
-        
-        // Draw centered instruction with dragon logo at screen center
-        int logoSize = 60;
-        String instruction = "Press ESC to save and exit";
-        int textWidth = this.textRenderer.getWidth(instruction);
-        int totalHeight = logoSize + 10 + this.textRenderer.fontHeight; // logo + gap + text
-        
-        // Center both horizontally and vertically
-        int centerX = this.width / 2;
-        int centerY = this.height / 2;
-        int startY = centerY - totalHeight / 2; // Center vertically
-        
-        // Draw dragon logo (1.21.3-1.21.4: Uses RenderLayer::getGuiTextured)
-        int logoX = centerX - logoSize / 2;
-        context.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured,
-                          DRAGON_LOGO, logoX, startY, 0, 0, logoSize, logoSize, logoSize, logoSize);
-        
-        // Draw text below logo
-        int textX = centerX - textWidth / 2;
-        int textY = startY + logoSize + 10;
-        context.drawText(this.textRenderer, instruction, textX, textY, 0xFFFFFFFF, true);
-        
-        if (selectedModule != null) {
-            String info = String.format("%s - Scale: %.1fx", selectedModule.getName(), selectedModule.getScale());
-            context.drawText(this.textRenderer, info, 10, 55, 0xFF00FF00, true);
+
+        drawCustomHandles(context, hudScale, mouseX, mouseY);
+        drawVanillaHandles(context, mouseX, mouseY);
+
+        String status = selectedVanillaElement != null
+            ? selectedVanillaElement.getDisplayName()
+            : selectedModule != null
+                ? selectedModule.getName() + "  " + String.format("%.1fx", selectedModule.getScale())
+                : "HUD Editor";
+        int statusWidth = textRenderer.getWidth(status);
+        int statusX = (width - statusWidth) / 2;
+        context.fill(statusX - 6, 6, statusX + statusWidth + 6, 21, 0x70000000);
+        context.drawText(textRenderer, status, statusX, 9, 0xFFFFFFFF, true);
+    }
+
+    private void drawVanillaHandles(DrawContext context, int mouseX, int mouseY) {
+        for (VanillaHudLayout.Element element : VanillaHudLayout.Element.values()) {
+            int x = VanillaHudLayout.getX(element, width);
+            int y = VanillaHudLayout.getY(element, height);
+            int right = x + element.getWidth();
+            int bottom = y + element.getHeight();
+            boolean hovered = isInside(mouseX, mouseY, x, y, right, bottom);
+            boolean selected = element == selectedVanillaElement;
+            int color = selected ? 0xFF4DE1C1 : hovered ? 0xFFFFD36D : 0x80FFFFFF;
+
+            if (selected || hovered) {
+                context.fill(x, y, right, bottom, selected ? 0x184DE1C1 : 0x18FFD36D);
+            }
+            drawOutline(context, x, y, right, bottom, color);
+
+            if (selected || hovered) {
+                String label = element.getDisplayName();
+                int labelWidth = textRenderer.getWidth(label);
+                int labelY = Math.max(2, y - 11);
+                context.fill(x, labelY, x + labelWidth + 4, labelY + 10, 0xB0FFFFFF);
+                context.drawText(textRenderer, label, x + 2, labelY + 1, 0xFF101010, false);
+            }
         }
-        
-        // Don't call super.render() - it draws the blur background
+    }
+
+    private void drawCustomHandles(DrawContext context, float hudScale, int mouseX, int mouseY) {
+        for (Module module : DragonClientMod.getInstance().getModuleManager().getEnabledModules()) {
+            if (!(module instanceof HudModule hudModule)) {
+                continue;
+            }
+            int x = Math.round(hudModule.getX() * hudScale);
+            int y = Math.round(hudModule.getY() * hudScale);
+            int elementWidth = Math.round(hudModule.getWidth() * hudModule.getScale() * hudScale);
+            int elementHeight = Math.round(hudModule.getHeight() * hudModule.getScale() * hudScale);
+            if (elementWidth <= 0 || elementHeight <= 0) {
+                continue;
+            }
+            boolean hovered = isInside(mouseX, mouseY, x, y, x + elementWidth, y + elementHeight);
+            boolean selected = hudModule == selectedModule;
+            int color = selected ? 0xFF4DE1C1 : hovered ? 0xFFFFD36D : 0x60FFFFFF;
+            drawOutline(context, x, y, x + elementWidth, y + elementHeight, color);
+        }
+    }
+
+    private static void drawOutline(DrawContext context, int left, int top, int right, int bottom, int color) {
+        context.fill(left, top, right, top + OUTLINE_THICKNESS, color);
+        context.fill(left, bottom - OUTLINE_THICKNESS, right, bottom, color);
+        context.fill(left, top, left + OUTLINE_THICKNESS, bottom, color);
+        context.fill(right - OUTLINE_THICKNESS, top, right, bottom, color);
     }
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 1) {
+            for (VanillaHudLayout.Element element : VanillaHudLayout.Element.values()) {
+                if (isInside(element, mouseX, mouseY)) {
+                    VanillaHudLayout.reset(element);
+                    selectedVanillaElement = element;
+                    selectedModule = null;
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (button != 0) {
+            return false;
+        }
+
+        for (VanillaHudLayout.Element element : VanillaHudLayout.Element.values()) {
+            if (isInside(element, mouseX, mouseY)) {
+                clearDraggingState();
+                selectedVanillaElement = element;
+                selectedModule = null;
+                draggingVanilla = true;
+                dragOffsetX = (int) Math.round(mouseX) - VanillaHudLayout.getX(element, width);
+                dragOffsetY = (int) Math.round(mouseY) - VanillaHudLayout.getY(element, height);
+                return true;
+            }
+        }
+
         MinecraftClient client = MinecraftClient.getInstance();
         float hudScale = getHudReferenceScale(client);
         int transformedMouseX = Math.round((float) mouseX / hudScale);
         int transformedMouseY = Math.round((float) mouseY / hudScale);
 
-        if (debugLog != null) {
-            debugLog.println("\n=== MOUSE_CLICKED EVENT ===");
-            debugLog.println("  button=" + button + " mouseX=" + mouseX + " mouseY=" + mouseY + " hudScale=" + hudScale);
-            debugLog.flush();
-        }
-        
-        // Accept both button 0 (left) and button 1 (which might be left on Mac)
-        if (button == 0 || button == 1) {
-            if (debugLog != null) {
-                debugLog.println("  transformedMouseX=" + transformedMouseX + " transformedMouseY=" + transformedMouseY);
+        for (Module module : DragonClientMod.getInstance().getModuleManager().getEnabledModules()) {
+            if (!(module instanceof HudModule hudModule)) {
+                continue;
             }
-            
-            System.out.println("HUD Editor Click: mouseX=" + transformedMouseX + " mouseY=" + transformedMouseY + " scale=" + hudScale);
-            
-            // Check if clicking on any HUD module
-            int checkCount = 0;
-            for (Module module : DragonClientMod.getInstance().getModuleManager().getEnabledModules()) {
-                if (module instanceof HudModule) {
-                    HudModule hudModule = (HudModule) module;
-                    int x = hudModule.getX();
-                    int y = hudModule.getY();
-                    float moduleScale = hudModule.getScale();
-                    int w = (int)(hudModule.getWidth() * moduleScale);
-                    int h = (int)(hudModule.getHeight() * moduleScale);
-                    
-                    checkCount++;
-                    boolean isInside = transformedMouseX >= x && transformedMouseX <= x + w && 
-                                      transformedMouseY >= y && transformedMouseY <= y + h;
-                    
-                    if (debugLog != null) {
-                        debugLog.println("  Check " + checkCount + ": " + hudModule.getName() + 
-                                       " x=" + x + " y=" + y + " w=" + w + " h=" + h + 
-                                       " inside=" + isInside);
-                    }
-                    
-                    System.out.println("  Checking " + hudModule.getName() + ": x=" + x + " y=" + y + " w=" + w + " h=" + h);
-                    
-                    if (isInside) {
-                        selectedModule = hudModule;
-                        hudModule.setDragging(true);
-                        dragOffsetX = transformedMouseX - x;
-                        dragOffsetY = transformedMouseY - y;
-                        
-                        if (debugLog != null) {
-                            debugLog.println("  SELECTED: " + hudModule.getName() + " dragOffsetX=" + dragOffsetX + " dragOffsetY=" + dragOffsetY);
-                            debugLog.flush();
-                        }
-                        
-                        System.out.println("  SELECTED: " + hudModule.getName());
-                        return true;
-                    }
-                }
+            int elementWidth = Math.round(hudModule.getWidth() * hudModule.getScale());
+            int elementHeight = Math.round(hudModule.getHeight() * hudModule.getScale());
+            if (elementWidth <= 0 || elementHeight <= 0) {
+                continue;
             }
-            
-            selectedModule = null;
-            if (debugLog != null) {
-                debugLog.println("  No module selected (checked " + checkCount + " modules)");
-                debugLog.flush();
+            if (isInside(
+                transformedMouseX,
+                transformedMouseY,
+                hudModule.getX(),
+                hudModule.getY(),
+                hudModule.getX() + elementWidth,
+                hudModule.getY() + elementHeight
+            )) {
+                clearDraggingState();
+                selectedModule = hudModule;
+                selectedVanillaElement = null;
+                hudModule.setDragging(true);
+                dragOffsetX = transformedMouseX - hudModule.getX();
+                dragOffsetY = transformedMouseY - hudModule.getY();
+                return true;
             }
         }
+
+        clearDraggingState();
+        selectedModule = null;
+        selectedVanillaElement = null;
         return false;
     }
 
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (debugLog != null) {
-            debugLog.println("\nMOUSE_RELEASED: button=" + button + " mouseX=" + mouseX + " mouseY=" + mouseY);
-            if (selectedModule != null) {
-                debugLog.println("  Released module: " + selectedModule.getName());
-            }
-            debugLog.flush();
-        }
-        
-        if ((button == 0 || button == 1) && selectedModule != null) {
-            selectedModule.setDragging(false);
+        if (button == 0 && (draggingVanilla || selectedModule != null)) {
+            clearDraggingState();
+            return true;
         }
         return false;
     }
 
     public boolean mouseDragged(double mouseX, double mouseY, int button, double deltaX, double deltaY) {
-        MinecraftClient client = MinecraftClient.getInstance();
-        float hudScale = getHudReferenceScale(client);
-        int transformedMouseX = Math.round((float) mouseX / hudScale);
-        int transformedMouseY = Math.round((float) mouseY / hudScale);
-
-        if (debugLog != null) {
-            debugLog.println("\n=== MOUSE_DRAGGED EVENT ===");
-            debugLog.println("  button=" + button + " mouseX=" + mouseX + " mouseY=" + mouseY + " hudScale=" + hudScale);
-            debugLog.println("  deltaX=" + deltaX + " deltaY=" + deltaY);
-            if (selectedModule != null) {
-                debugLog.println("  selectedModule=" + selectedModule.getName() + " dragging=" + selectedModule.isDragging());
-            } else {
-                debugLog.println("  No module selected");
-            }
-            debugLog.flush();
+        if (button != 0) {
+            return false;
         }
-        
-        if ((button == 0 || button == 1) && selectedModule != null && selectedModule.isDragging()) {
-            int newX = transformedMouseX - dragOffsetX;
-            int newY = transformedMouseY - dragOffsetY;
-            
-            if (debugLog != null) {
-                debugLog.println("MOUSE_DRAGGED: " + selectedModule.getName());
-                debugLog.println("  mouseX=" + mouseX + " mouseY=" + mouseY);
-                debugLog.println("  transformedMouseX=" + transformedMouseX + " transformedMouseY=" + transformedMouseY);
-                debugLog.println("  dragOffsetX=" + dragOffsetX + " dragOffsetY=" + dragOffsetY);
-                debugLog.println("  oldX=" + selectedModule.getX() + " oldY=" + selectedModule.getY());
-                debugLog.println("  newX=" + newX + " newY=" + newY);
-                debugLog.flush();
-            }
-            
-            System.out.println("Dragging " + selectedModule.getName() + " to x=" + newX + " y=" + newY);
-            
-            selectedModule.setX(newX);
-            selectedModule.setY(newY);
+        if (selectedVanillaElement != null && draggingVanilla) {
+            VanillaHudLayout.setPosition(
+                selectedVanillaElement,
+                (int) Math.round(mouseX) - dragOffsetX,
+                (int) Math.round(mouseY) - dragOffsetY,
+                width,
+                height
+            );
             return true;
         }
-        return false;
-    }
-
-    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        if (debugLog != null) {
-            debugLog.println("\nMOUSE_SCROLLED: verticalAmount=" + verticalAmount);
-            if (selectedModule != null) {
-                debugLog.println("  Module: " + selectedModule.getName());
-                debugLog.println("  oldScale=" + selectedModule.getScale());
-            } else {
-                debugLog.println("  No module selected");
-            }
-        }
-        
-        if (selectedModule != null) {
-            float oldScale = selectedModule.getScale();
-            float newScale = selectedModule.getScale() + (float)(verticalAmount * 0.2); // Increased increment for 3x-5x range
-            selectedModule.setScale(newScale);
-            
-            if (debugLog != null) {
-                debugLog.println("  newScale=" + selectedModule.getScale() + " (requested=" + newScale + ")");
-                debugLog.flush();
-            }
-            
+        if (selectedModule != null && selectedModule.isDragging()) {
+            float hudScale = getHudReferenceScale(MinecraftClient.getInstance());
+            selectedModule.setX(Math.round((float) mouseX / hudScale) - dragOffsetX);
+            selectedModule.setY(Math.round((float) mouseY / hudScale) - dragOffsetY);
             return true;
         }
         return false;
     }
 
     @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        if (selectedModule == null) {
+            return false;
+        }
+        selectedModule.setScale(selectedModule.getScale() + (float) verticalAmount * 0.1f);
+        return true;
+    }
+
+    @Override
     public void close() {
-        // Save config when closing HUD editor
-        com.dragonclient.DragonClientMod.getInstance().getModuleManager().saveConfig();
+        clearDraggingState();
+        DragonClientMod.getInstance().getModuleManager().saveConfig();
+        VanillaHudLayout.save();
         super.close();
     }
 
+    @Override
     public boolean shouldPause() {
         return false;
+    }
+
+    private boolean isInside(VanillaHudLayout.Element element, double mouseX, double mouseY) {
+        int x = VanillaHudLayout.getX(element, width);
+        int y = VanillaHudLayout.getY(element, height);
+        return isInside(mouseX, mouseY, x, y, x + element.getWidth(), y + element.getHeight());
+    }
+
+    private static boolean isInside(double mouseX, double mouseY, int left, int top, int right, int bottom) {
+        return mouseX >= left && mouseX <= right && mouseY >= top && mouseY <= bottom;
+    }
+
+    private void clearDraggingState() {
+        draggingVanilla = false;
+        if (selectedModule != null) {
+            selectedModule.setDragging(false);
+        }
     }
 
     private static float getHudReferenceScale(MinecraftClient client) {
@@ -310,9 +270,6 @@ public class HudEditorScreen extends Screen {
             return 1.0f;
         }
         double currentScale = client.getWindow().getScaleFactor();
-        if (currentScale <= 0.0d) {
-            return 1.0f;
-        }
-        return (float) (HUD_REFERENCE_GUI_SCALE / currentScale);
+        return currentScale > 0.0d ? (float) (HUD_REFERENCE_GUI_SCALE / currentScale) : 1.0f;
     }
 }

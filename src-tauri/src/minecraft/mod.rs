@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod bedrock;
+pub mod custom_nametag;
 pub mod downloader;
 pub mod dragon;
 pub mod dragonauth;
@@ -3566,8 +3567,39 @@ impl MinecraftLauncher {
         };
 
         for lib in all_libraries {
+            // Libraries this platform never uses are not missing — vanilla skips them
+            // and so does the classpath builder, so trying to fetch them can only
+            // waste requests or invent a failure.
+            if !downloader::library_allowed_on_this_os(lib) {
+                continue;
+            }
+            // Legacy natives-only entries (1.8-1.16) have no plain jar: the natives
+            // repair step downloads the classifier for this machine and unpacks it.
+            if downloader::is_natives_only_library(lib) {
+                continue;
+            }
+
             // Try new format first (downloads.artifact)
             if let Some(artifact) = lib.get("downloads").and_then(|d| d.get("artifact")) {
+                // A blank URL means the loader installer built this jar on this machine
+                // (Forge lists its patched client jar that way). There is nothing to
+                // fetch, so it must not be deleted, retried, or counted as a failed
+                // download — doing so aborted the launch with a bogus
+                // "check your internet connection" message.
+                if downloader::artifact_is_locally_provided(artifact) {
+                    if let Some(path) = artifact["path"].as_str() {
+                        let lib_path = self
+                            .libraries_dir
+                            .join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                        if !lib_path.exists() {
+                            log_callback(format!(
+                                "[WARN] Library has no download URL and is missing: {} (reinstall this version if the game fails to start)",
+                                path
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 if let (Some(url), Some(path)) =
                     (artifact["url"].as_str(), artifact["path"].as_str())
                 {
@@ -6050,9 +6082,13 @@ impl MinecraftLauncher {
                                 ));
                             }
                         }
-                    } else if let Err(error) =
-                        std::fs::write(&fallback_path, format!("{}\n", selected_nametag_id))
-                    {
+                    } else if let Err(error) = std::fs::write(
+                        &fallback_path,
+                        format!(
+                            "{}\n",
+                            custom_nametag::agent_nametag_id(&selected_nametag_id)
+                        ),
+                    ) {
                         log_callback(format!(
                             "[Nametag] Could not update compatibility selection: {}",
                             error
@@ -6205,7 +6241,28 @@ impl MinecraftLauncher {
         // Always pass the selection property, including an explicit empty value.
         // That distinguishes "cleared" from old launchers that omit the property
         // and still rely on ~/.trapgaint/nametag.txt as a compatibility fallback.
-        args.push(format!("-Dtrapgaint.nametag.id={}", selected_nametag_id));
+        //
+        // Uploads all launch under the one reserved id the agent knows; which
+        // upload it is rides along as the glyph's path below.
+        args.push(format!(
+            "-Dtrapgaint.nametag.id={}",
+            custom_nametag::agent_nametag_id(&selected_nametag_id)
+        ));
+        // An uploaded glyph cannot live in the agent JARs, so the reserved custom
+        // id carries the file's path instead. Passing it only when that selection
+        // is active keeps a stale upload from affecting a shipped design.
+        if custom_nametag::is_custom_selection(&selected_nametag_id) {
+            match self.custom_nametag_icon_path(&selected_nametag_id) {
+                Some(path) => {
+                    args.push(format!("-Dtrapgaint.nametag.custom={}", path.display()));
+                    log_callback(format!("[Nametag] Using custom glyph {}", path.display()));
+                }
+                None => log_callback(format!(
+                    "[Nametag] Custom nametag {} selected but no uploaded glyph is stored",
+                    selected_nametag_id
+                )),
+            }
+        }
         // Nametag decoration must be scoped to the local player. Passing the
         // launcher username avoids exposing every other player's hidden label or
         // decorating a custom-named mob that happens to render a Component.
@@ -6924,6 +6981,11 @@ impl MinecraftLauncher {
         let mut dragon_agent_local_skin_url: Option<String> = None;
         let mut dragon_agent_local_cape_hash: Option<String> = None;
         let mut dragon_agent_local_cape_url: Option<String> = None;
+        // Animated (GIF) cape handed to the client agent untouched. The texture
+        // served through authlib stays a single PNG frame, so a launch without the
+        // agent still shows a correct static cape.
+        let mut dragon_agent_animated_cape_path: Option<String> = None;
+        let mut dragon_agent_cape_texture_tokens: Vec<String> = Vec::new();
         // Localhost texture URLs are not consistently accepted by all authlib/loader combos.
         // Keep cache-based textures.minecraft.net payloads as the default universal path.
         // Set LAPETUS_LOCAL_TEXTURE_URLS=1 only for targeted testing.
@@ -7313,15 +7375,33 @@ impl MinecraftLauncher {
                 );
             }
 
-            if let Some(cape_bytes) = selected_cape_bytes {
-                let cape_bytes = match Self::normalize_cape_texture_bytes(&cape_bytes) {
+            // A GIF left by an earlier launch must never outlive its selection:
+            // the agent animates whatever file is here, so clear it up front and
+            // write it again below only when the current cape is animated.
+            let animated_cape_path = self
+                .game_dir
+                .join("DragonSkins")
+                .join("capes")
+                .join(format!("{}.gif", options.username));
+            if animated_cape_path.exists() {
+                if let Err(error) = std::fs::remove_file(&animated_cape_path) {
+                    log_callback(format!(
+                        "[Cape] Failed to remove stale animated cape '{}': {}",
+                        animated_cape_path.display(),
+                        error
+                    ));
+                }
+            }
+
+            if let Some(raw_cape_bytes) = selected_cape_bytes {
+                let cape_bytes = match Self::normalize_cape_texture_bytes(&raw_cape_bytes) {
                     Ok(bytes) => bytes,
                     Err(error) => {
                         log_callback(format!(
                             "[Cape] Failed to normalize cape texture bytes: {}",
                             error
                         ));
-                        cape_bytes
+                        raw_cape_bytes.clone()
                     }
                 };
                 let cape_hash = Self::sha1_hex_bytes(&cape_bytes);
@@ -7353,6 +7433,27 @@ impl MinecraftLauncher {
                     ));
                 }
 
+                // normalize_cape_texture_bytes() keeps only the first frame, which is
+                // all a plain client can render. The untouched GIF goes next to it so
+                // the client agent can play the animation over the same texture.
+                if Self::is_animated_cape_bytes(&raw_cape_bytes) {
+                    match std::fs::write(&animated_cape_path, &raw_cape_bytes) {
+                        Ok(()) => {
+                            dragon_agent_animated_cape_path =
+                                Some(animated_cape_path.to_string_lossy().to_string());
+                            log_callback(format!(
+                                "[Cape] Animated cape available for the client agent: {}",
+                                animated_cape_path.display()
+                            ));
+                        }
+                        Err(error) => log_callback(format!(
+                            "[Cape] Failed to write animated cape '{}': {}",
+                            animated_cape_path.display(),
+                            error
+                        )),
+                    }
+                }
+
                 if use_local_texture_urls {
                     if dragon_agent_local_cape_url.is_some() {
                         selected_cape_url = Some(format!(
@@ -7376,6 +7477,11 @@ impl MinecraftLauncher {
                             ));
                         }
                     }
+                }
+
+                if dragon_agent_animated_cape_path.is_some() {
+                    dragon_agent_cape_texture_tokens =
+                        Self::cape_texture_id_tokens(&cape_hash, selected_cape_url.as_deref());
                 }
             }
 
@@ -8476,6 +8582,23 @@ impl MinecraftLauncher {
                 args.push(format!("-Ddragon.skins.local.cape.url={}", local_cape_url));
             }
             log_callback("[DragonSkins] Passed textures payload to JVM agent".to_string());
+        }
+
+        // The animated cape is driven by the client agent, which runs before the
+        // textures payload exists, so these two are pushed on their own. Without the
+        // agent they are simply unread and the flattened PNG above still renders.
+        if let Some(animated_cape_path) = dragon_agent_animated_cape_path.as_ref() {
+            args.push(format!(
+                "-Ddragon.cape.animated.path={}",
+                animated_cape_path
+            ));
+            if !dragon_agent_cape_texture_tokens.is_empty() {
+                args.push(format!(
+                    "-Ddragon.cape.texture.tokens={}",
+                    dragon_agent_cape_texture_tokens.join(",")
+                ));
+            }
+            log_callback("[Cape] Animated cape playback enabled for the agent".to_string());
         }
 
         // The authlib GameProfile API changed from getId() to id() in 26.x.
@@ -10306,6 +10429,9 @@ impl MinecraftLauncher {
             29 => Some("SkinMC-Cape-155622.png"),
             30 => Some("SkinMC-Cape-155769.png"),
             31 => Some("Adobe Express - file.png"),
+            32 => Some("menace.gif"),
+            33 => Some("moonlight_trail.gif"),
+            34 => Some("new_years.gif"),
             _ => None,
         }
     }
@@ -10327,6 +10453,41 @@ impl MinecraftLauncher {
             }
             Err(error) => Err(format!("Unsupported cape image format: {}", error)),
         }
+    }
+
+    /// GIF header check only. Whether the file really holds more than one frame is
+    /// decided by the agent, which has to walk the frames anyway and falls back to
+    /// the static texture for a single-frame GIF.
+    fn is_animated_cape_bytes(bytes: &[u8]) -> bool {
+        bytes.len() > 6 && (&bytes[..6] == b"GIF89a" || &bytes[..6] == b"GIF87a")
+    }
+
+    /// Strings that identify the cape's in-game texture id.
+    ///
+    /// Minecraft derives that id from the profile texture — from the URL on some
+    /// versions and from its trailing hash segment on others — and puts it under
+    /// `capes/` only since 1.20.2 (older versions share the `skins/` prefix with
+    /// the player skin). Handing the agent every candidate digest lets it match the
+    /// cape on any version without needing SkinManager internals.
+    fn cape_texture_id_tokens(cape_hash: &str, cape_url: Option<&str>) -> Vec<String> {
+        let mut tokens = vec![
+            cape_hash.to_string(),
+            Self::sha1_hash_unencoded_chars(cape_hash),
+        ];
+        if let Some(url) = cape_url {
+            tokens.push(url.to_string());
+            tokens.push(Self::sha1_hash_unencoded_chars(url));
+            if let Some(last_segment) = url.rsplit('/').next() {
+                if !last_segment.is_empty() {
+                    tokens.push(last_segment.to_string());
+                    tokens.push(Self::sha1_hash_unencoded_chars(last_segment));
+                }
+            }
+        }
+        tokens.retain(|token| !token.is_empty() && !token.contains(','));
+        tokens.sort();
+        tokens.dedup();
+        tokens
     }
 
     fn find_preset_cape_path(&self, selected_cape_index: i32) -> Option<PathBuf> {

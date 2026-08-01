@@ -225,7 +225,9 @@ merge_byte_buddy "$CURSOR_JAR"
 deploy_agent "$CURSOR_JAR" DragonCursor
 
 echo "[3/5] Building standalone nametag agent..."
-compile_agent nametag NametagAgentLoader.java NametagAgent.java
+# NametagAgent calls into CapeAnimator, so that source belongs in every compile
+# unit that includes it, exactly as build_nametag.sh does.
+compile_agent nametag NametagAgentLoader.java NametagAgent.java CapeAnimator.java
 NAMETAG_JAR="$SCRIPT_DIR/trapgaint-nametag-agent.jar"
 rm -f "$NAMETAG_JAR"
 "$JAR" cfm "$NAMETAG_JAR" MANIFEST_NAMETAG.MF \
@@ -239,7 +241,8 @@ deploy_agent "$NAMETAG_JAR" TrapGaintNametag
 echo "[4/5] Building panorama agent..."
 # AgentLoader also installs NametagAgent reflectively as a compatibility
 # ride-along, so both its classes and icon assets must be in this JAR.
-compile_agent panorama AgentLoader.java DragonPanoramaAgent.java NametagAgent.java
+compile_agent panorama AgentLoader.java DragonPanoramaAgent.java NametagAgent.java \
+    CapeAnimator.java
 PANORAMA_JAR="$SCRIPT_DIR/dragon-panorama-agent.jar"
 rm -f "$PANORAMA_JAR"
 "$JAR" cfm "$PANORAMA_JAR" MANIFEST_PANORAMA.MF \

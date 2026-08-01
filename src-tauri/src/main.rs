@@ -6182,6 +6182,100 @@ async fn apply_custom_skin(username: String, state: State<'_, AppState>) -> Resu
     launcher.apply_skin_to_minecraft(&username)
 }
 
+// Custom nametag commands (user-uploaded glyph for the Nametags page)
+
+/// An upload made ready for the editor's preview, and for the save that follows.
+#[derive(serde::Serialize)]
+struct PreparedNametagUpload {
+    /// Base64 PNG. The editor previews these bytes and sends them back to save,
+    /// so what the user approves is exactly what becomes their glyph.
+    image_data: String,
+    width: u32,
+    height: u32,
+    removed_background: bool,
+}
+
+/// Cuts the backdrop out of an upload before it is previewed or saved.
+#[tauri::command]
+async fn prepare_custom_nametag(image_data: String) -> Result<PreparedNametagUpload, String> {
+    use base64::{engine::general_purpose, Engine as _};
+    let payload = image_data
+        .split_once("base64,")
+        .map(|(_, encoded)| encoded)
+        .unwrap_or(&image_data)
+        .trim()
+        .to_string();
+    let png_bytes = general_purpose::STANDARD
+        .decode(&payload)
+        .map_err(|error| format!("Failed to decode the uploaded image: {}", error))?;
+
+    // Flood filling a multi-megapixel upload is real work; off the async runtime
+    // it would hold up every other command while the editor waits.
+    let prepared = tokio::task::spawn_blocking(move || {
+        minecraft::custom_nametag::prepare_upload_png(&png_bytes)
+    })
+    .await
+    .map_err(|error| format!("Preparing the image failed: {}", error))??;
+
+    Ok(PreparedNametagUpload {
+        image_data: general_purpose::STANDARD.encode(&prepared.png),
+        width: prepared.width,
+        height: prepared.height,
+        removed_background: prepared.removed_background,
+    })
+}
+
+/// Adds an upload, or edits one already stored.
+///
+/// `id` absent adds a new entry; present edits that one. An absent or empty
+/// image edits only the name — the editor has the record but not the glyph bytes,
+/// so a rename cannot be sent as a re-save.
+#[tauri::command]
+async fn save_custom_nametag(
+    id: Option<String>,
+    name: Option<String>,
+    image_data: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<minecraft::custom_nametag::CustomNametag, String> {
+    use base64::{engine::general_purpose, Engine as _};
+    let name = name.unwrap_or_default();
+    let id = id.map(|id| id.trim().to_string()).filter(|id| !id.is_empty());
+    let image_data = image_data.unwrap_or_default();
+    // Browsers hand over data URLs; accept either that or bare base64.
+    let payload = image_data
+        .split_once("base64,")
+        .map(|(_, encoded)| encoded)
+        .unwrap_or(&image_data)
+        .trim();
+
+    let png_bytes = if payload.is_empty() {
+        None
+    } else {
+        Some(
+            general_purpose::STANDARD
+                .decode(payload)
+                .map_err(|error| format!("Failed to decode the uploaded image: {}", error))?,
+        )
+    };
+
+    let launcher = state.launcher.lock().await;
+    launcher.save_custom_nametag(id.as_deref(), &name, png_bytes.as_deref())
+}
+
+#[tauri::command]
+async fn get_custom_nametags(
+    state: State<'_, AppState>,
+) -> Result<Vec<minecraft::custom_nametag::CustomNametag>, String> {
+    let launcher = state.launcher.lock().await;
+    launcher.list_custom_nametags()
+}
+
+#[tauri::command]
+async fn delete_custom_nametag(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let launcher = state.launcher.lock().await;
+    launcher.delete_custom_nametag(id.trim())
+}
+
 fn main() {
     // Initialize Discord Rich Presence
     discord::init_discord();
@@ -6401,6 +6495,11 @@ fn main() {
             start_skin_server,
             download_dragon_skins_mod,
             apply_custom_skin,
+            // Custom nametag commands
+            prepare_custom_nametag,
+            save_custom_nametag,
+            get_custom_nametags,
+            delete_custom_nametag,
             // Session tracking commands
             start_game_session,
             end_game_session,

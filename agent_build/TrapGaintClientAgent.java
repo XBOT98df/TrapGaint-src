@@ -175,6 +175,29 @@ public class TrapGaintClientAgent {
         return loadedName.equals(obf) || loadedName.replace('/', '.').equals(obf.replace('/', '.'));
     }
 
+    /**
+     * True if these class bytes carry this ASCII literal. Used to recognise a game
+     * class by a log message it owns when no mapping for it exists. Scans the raw
+     * buffer rather than parsing the constant pool: a false positive from a
+     * coincidental byte run is only possible for text this specific if the class
+     * really does mention it.
+     */
+    static boolean containsAscii(byte[] buf, String needle) {
+        if (buf == null || needle == null || needle.length() == 0) return false;
+        if (buf.length < needle.length()) return false;
+        byte[] pattern = new byte[needle.length()];
+        for (int i = 0; i < needle.length(); i++) pattern[i] = (byte) needle.charAt(i);
+        int last = buf.length - pattern.length;
+        outer:
+        for (int i = 0; i <= last; i++) {
+            for (int j = 0; j < pattern.length; j++) {
+                if (buf[i + j] != pattern[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
     private static boolean isScreenInternalName(String internalName) {
         if (internalName == null) return false;
         return isNamedClass(internalName, "net/minecraft/client/gui/screens/Screen")
@@ -1541,136 +1564,26 @@ public class TrapGaintClientAgent {
             @Override
             public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                                     ProtectionDomain protectionDomain, byte[] classfileBuffer) {
-                try {
-                    if (className == null) return null;
-                    boolean isScreenBase = (className.endsWith("/Screen") && className.contains("gui/screen"))
-                        || isNamedClass(className, "net/minecraft/client/gui/screens/Screen");
-                    boolean isTitleScreen = (className.contains("TitleScreen") && className.contains("gui/screen"))
-                        || isNamedClass(className, "net/minecraft/client/gui/screens/TitleScreen");
-                    if (!isScreenBase && !isTitleScreen) return null;
-                    final boolean isBase = isScreenBase;
-                    debugLog("[TrapGaint] Transforming " + (isBase ? "Screen" : "TitleScreen") + " for mod menu: " + className);
-                    byte[] patched = classfileBuffer.clone();
-                    int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
-                    if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
-                    net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(patched);
-                    net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
-                        net.bytebuddy.jar.asm.ClassWriter.COMPUTE_FRAMES) {
-                        @Override protected String getCommonSuperClass(String t1, String t2) { return "java/lang/Object"; }
-                    };
-                    final String screenClass = className;
-                    final String[] ggeType = {null};
-                    final String[] fontFieldType = {null};
-                    final boolean[] injected = {false};
-                    net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
-                        @Override
-                        public net.bytebuddy.jar.asm.FieldVisitor visitField(int access, String name, String desc, String sig, Object value) {
-                            if (name.equals("font") && desc.startsWith("L") && desc.endsWith(";")) {
-                                fontFieldType[0] = desc.substring(1, desc.length() - 1);
-                            }
-                            return super.visitField(access, name, desc, sig, value);
-                        }
-                        @Override
-                        public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
-                            MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
-                            if (!injected[0] && (access & Opcodes.ACC_STATIC) == 0) {
-                                boolean matched = false;
-                                if (mcVersionNum >= 12000) {
-                                    // 1.20+: match renderBackground/extractBackground with GuiGraphics param
-                                    String obfRenderBg = mm("net/minecraft/client/gui/screens/Screen", "renderBackground");
-                                    if ((name.equals("extractBackground") || name.equals("renderBackground") || name.equals(obfRenderBg)) &&
-                                        desc.endsWith("IIF)V") &&
-                                        (desc.contains("GuiGraphicsExtractor") || desc.contains("GuiGraphics")
-                                         || desc.contains("L" + mc("net/minecraft/client/gui/GuiGraphics") + ";"))) {
-                                        int lIdx = desc.indexOf('L');
-                                        int semiIdx = desc.indexOf(';');
-                                        if (lIdx >= 0 && semiIdx > lIdx) {
-                                            ggeType[0] = desc.substring(lIdx + 1, semiIdx);
-                                            matched = true;
-                                        }
-                                    }
-                                } else if (mcVersionNum >= 11700) {
-                                    // 1.17-1.19: match render(PoseStack, int, int, float)
-                                    String obfRender = mm("net/minecraft/client/gui/screens/Screen", "render");
-                                    if ((name.equals("render") || name.equals(obfRender)) && desc.endsWith("IIF)V") && desc.startsWith("(L")) {
-                                        int lIdx = desc.indexOf('L');
-                                        int semiIdx = desc.indexOf(';');
-                                        if (lIdx >= 0 && semiIdx > lIdx) {
-                                            ggeType[0] = desc.substring(lIdx + 1, semiIdx);
-                                            matched = true;
-                                        }
-                                    }
-                                } else if (mcVersionNum >= 11400) {
-                                    // 1.14-1.16: match render with possible MatrixStack param or just (IIF)V
-                                    String obfRender = mm("net/minecraft/client/gui/screens/Screen", "render");
-                                    if ((name.equals("render") || name.equals(obfRender)) && desc.endsWith("IIF)V")) {
-                                        if (desc.startsWith("(L")) {
-                                            int lIdx = desc.indexOf('L');
-                                            int semiIdx = desc.indexOf(';');
-                                            if (lIdx >= 0 && semiIdx > lIdx) {
-                                                ggeType[0] = desc.substring(lIdx + 1, semiIdx);
-                                            }
-                                        } else {
-                                            ggeType[0] = "java/lang/Object";
-                                        }
-                                        matched = true;
-                                    }
-                                } else {
-                                    // 1.8-1.13: match drawScreen or obfuscated render with (IIF)V
-                                    String obfRender = mm("net/minecraft/client/gui/screens/Screen", "render");
-                                    String obfDrawScreen = mm("net/minecraft/client/gui/GuiScreen", "drawScreen");
-                                    if ((name.equals("drawScreen") || name.equals("render") || name.equals(obfRender) || name.equals(obfDrawScreen)) &&
-                                        desc.equals("(IIF)V")) {
-                                        ggeType[0] = "java/lang/Object";
-                                        matched = true;
-                                    }
-                                }
-                                if (matched) {
-                                    injected[0] = true;
-                                    debugLog("[TrapGaint] Hooking Screen." + name + " gg=" + ggeType[0]);
-                                    return new MethodVisitor(Opcodes.ASM9, mv) {
-                                        @Override
-                                        public void visitInsn(int opcode) {
-                                            if (opcode == Opcodes.RETURN) {
-                                                super.visitVarInsn(Opcodes.ALOAD, 0);
-                                                if (mcVersionNum >= 11600 && !ggeType[0].equals("java/lang/Object")) {
-                                                    super.visitVarInsn(Opcodes.ALOAD, 1);
-                                                } else {
-                                                    super.visitInsn(Opcodes.ACONST_NULL);
-                                                }
-                                                super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, screenClass,
-                                                    "trapgaint$renderModMenu", "(Ljava/lang/Object;)V", false);
-                                            }
-                                            super.visitInsn(opcode);
-                                        }
-                                    };
-                                }
-                            }
-                            return mv;
-                        }
-                        @Override
-                        public void visitEnd() {
-                            if (injected[0] && ggeType[0] != null && isBase) {
-                                String ft = fontFieldType[0] != null ? fontFieldType[0] : mc("net/minecraft/client/gui/Font");
-                                generateModMenuMethod(cv, screenClass, ggeType[0], ft, false);
-                            }
-                            super.visitEnd();
-                        }
-                    };
-                    cr.accept(cv, 0);
-                    if (injected[0]) {
-                        byte[] result = cw.toByteArray();
-                        if (originalMajor > 65) {
-                            result[6] = (byte)((originalMajor >> 8) & 0xFF);
-                            result[7] = (byte)(originalMajor & 0xFF);
-                        }
-                        debugLog("[TrapGaint] Screen mod menu injection complete");
-                        return result;
-                    }
-                } catch (Throwable e) {
-                    debugLog("[TrapGaint] Screen mod menu transform FAILED: " + e);
-                }
-                return null;
+                return screenTransform(className, classfileBuffer);
+            }
+        });
+
+        // Raw ClassFileTransformer for the version's GUI drawing layer (Dark
+        // Theme). Every piece of vanilla UI chrome - panel, button, slot, tab,
+        // scrollbar - is a texture drawn by one method in there, and each era
+        // carries that draw's colour differently, so the descriptor's tail picks
+        // the rule: a trailing int (1.21.2+) goes through trapgaint$tint, a
+        // trailing r,g,b,a (1.19.4-1.21.1) through trapgaint$dim, and the plain
+        // blit that carries no colour at all (1.17+) is bracketed with the
+        // shader colour, the only knob it has. Text, item stacks, entities and
+        // flat fills never reach these methods, so they keep full brightness.
+        // Nothing changes until HudMods writes the multiplier field added here,
+        // which it only does while a vanilla screen is drawing.
+        inst.addTransformer(new ClassFileTransformer() {
+            @Override
+            public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
+                                    ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+                return tintTransform(className, classfileBuffer);
             }
         });
 
@@ -2379,7 +2292,7 @@ public class TrapGaintClientAgent {
         });
 
         // Raw ClassFileTransformer for VanillaPackResources — legacy resource override
-        // (1.16-1.18.2). MultiPackResourceManager only exists from 1.18.2 on; before
+        // (1.14-1.18.2). MultiPackResourceManager only exists from 1.18.2 on; before
         // that, everything (LoadingOverlay's Mojang logo, fonts, title textures) reads
         // through VanillaPackResources.getResource(PackType, ResourceLocation) which
         // returns a raw InputStream. Hook every method with that exact shape and return
@@ -2391,10 +2304,25 @@ public class TrapGaintClientAgent {
                                     ProtectionDomain protectionDomain, byte[] classfileBuffer) {
                 try {
                     if (className == null) return null;
-                    if (!className.contains("VanillaPackResources")
-                        && !isNamedClass(className, "net/minecraft/server/packs/VanillaPackResources")) return null;
+                    boolean named = className.contains("VanillaPackResources")
+                        || isNamedClass(className, "net/minecraft/server/packs/VanillaPackResources");
+                    // 1.14/1.15 have no mapping entry for this class, so the test above can
+                    // never match there and the bridge would be dead on those versions. The
+                    // vanilla pack is still unmistakable: it is the one pack that reads the
+                    // asset-root marker out of the jar. The scan is confined to that era, so
+                    // every other version takes exactly the path it took before.
+                    final boolean byMarker = !named
+                        && mcVersionNum >= 11400 && mcVersionNum < 11600
+                        && containsAscii(classfileBuffer, "Couldn't find .mcassetsroot");
+                    if (!named && !byMarker) return null;
+                    // Recognised by shape instead of by name: claim the nametag glyph only.
+                    // The logo and font replacements are cut for the 1.16+ texture layouts
+                    // (mojang.png is a different size and split on 1.14/1.15), so serving
+                    // them off a structural match would repaint those screens wrong.
+                    final boolean nametagOnly = byMarker;
                     String rlInternal = mc("net/minecraft/resources/ResourceLocation");
-                    debugLog("[TrapGaint] Transforming VanillaPackResources: " + className);
+                    debugLog("[TrapGaint] Transforming VanillaPackResources: " + className
+                        + (nametagOnly ? " (matched by asset-root marker, nametag resources only)" : ""));
                     byte[] patched = classfileBuffer.clone();
                     int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
                     if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
@@ -2416,6 +2344,32 @@ public class TrapGaintClientAgent {
                                 net.bytebuddy.jar.asm.Type.getArgumentTypes(desc);
                             net.bytebuddy.jar.asm.Type retT =
                                 net.bytebuddy.jar.asm.Type.getReturnType(desc);
+                            boolean resourceListing = (access & Opcodes.ACC_STATIC) == 0
+                                && !name.equals("<init>")
+                                && retT.getSort() == net.bytebuddy.jar.asm.Type.VOID
+                                && argT.length == 4
+                                && argT[1].getDescriptor().equals("Ljava/lang/String;")
+                                && argT[2].getDescriptor().equals("Ljava/lang/String;")
+                                && argT[3].getSort() == net.bytebuddy.jar.asm.Type.OBJECT;
+                            if (resourceListing) {
+                                final String outputIface = argT[3].getInternalName();
+                                debugLog("[TrapGaint] Hooking VanillaPackResources." + name + desc
+                                    + " (resource listing " + outputIface + ")");
+                                transformed[0] = true;
+                                return new MethodVisitor(Opcodes.ASM9, mv) {
+                                    @Override public void visitCode() {
+                                        super.visitCode();
+                                        super.visitVarInsn(Opcodes.ALOAD, 4);
+                                        super.visitLdcInsn(outputIface);
+                                        super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                            "org/trapgaint/client/agent/TrapGaintClientAgent",
+                                            "wrapResourceOutput",
+                                            "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;", false);
+                                        super.visitTypeInsn(Opcodes.CHECKCAST, outputIface);
+                                        super.visitVarInsn(Opcodes.ASTORE, 4);
+                                    }
+                                };
+                            }
                             // Arg 2 must be the resource-id class. Its NAME differs by era:
                             // obf versions map ResourceLocation via mc(); 26.x is unobfuscated
                             // but RENAMED the class to Identifier, so with empty mappings the
@@ -2437,10 +2391,23 @@ public class TrapGaintClientAgent {
                                 && !retT.getInternalName().equals("java/io/InputStream")
                                 && !retT.getInternalName().equals("java/util/Optional")
                                 && !retT.getInternalName().equals("java/util/List");
-                            if (!rawStream && !ioSupplier) return mv;
-                            final String iface = retT.getInternalName();
+                            // hasResource(PackType, ResourceLocation) -> boolean, which only
+                            // exists up to 1.19.2. There the resource manager asks it BEFORE
+                            // getResource, so a path the vanilla jar does not carry is never
+                            // fetched: the nametag glyph texture stayed missing and the font
+                            // provider declaring it was dropped, however well getResource
+                            // was hooked. Answering the query is what makes it reachable.
+                            final boolean existsQuery = shapeOk
+                                && retT.getSort() == net.bytebuddy.jar.asm.Type.BOOLEAN;
+                            if (!rawStream && !ioSupplier && !existsQuery) return mv;
+                            // The IoSupplier era starts at 1.19.3, long after the marker match
+                            // is possible, so a structural match never has to serve this shape.
+                            if (nametagOnly && ioSupplier) return mv;
+                            final String iface = ioSupplier ? retT.getInternalName() : "";
                             debugLog("[TrapGaint] Hooking VanillaPackResources." + name + desc
-                                + (rawStream ? " (raw InputStream)" : " (IoSupplier " + iface + ")"));
+                                + (rawStream ? " (raw InputStream)"
+                                    : existsQuery ? " (existence query)"
+                                    : " (IoSupplier " + iface + ")"));
                             transformed[0] = true;
                             return new MethodVisitor(Opcodes.ASM9, mv) {
                                 @Override
@@ -2461,10 +2428,19 @@ public class TrapGaintClientAgent {
                                     if (rawStream) {
                                         super.visitMethodInsn(Opcodes.INVOKESTATIC,
                                             "org/trapgaint/client/agent/TrapGaintClientAgent",
-                                            "tryStreamOverride", "(Ljava/lang/String;)Ljava/io/InputStream;", false);
+                                            nametagOnly ? "tryNametagStreamOverride" : "tryStreamOverride",
+                                            "(Ljava/lang/String;)Ljava/io/InputStream;", false);
                                         super.visitInsn(Opcodes.DUP);
                                         super.visitJumpInsn(Opcodes.IFNULL, noOverride);
                                         super.visitInsn(Opcodes.ARETURN);
+                                    } else if (existsQuery) {
+                                        super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                            "org/trapgaint/client/agent/TrapGaintClientAgent",
+                                            nametagOnly ? "hasNametagOverride" : "hasStreamOverride",
+                                            "(Ljava/lang/String;)Z", false);
+                                        super.visitJumpInsn(Opcodes.IFEQ, noOverride);
+                                        super.visitInsn(Opcodes.ICONST_1);
+                                        super.visitInsn(Opcodes.IRETURN);
                                     } else {
                                         super.visitLdcInsn(iface);
                                         super.visitMethodInsn(Opcodes.INVOKESTATIC,
@@ -2477,7 +2453,9 @@ public class TrapGaintClientAgent {
                                         super.visitInsn(Opcodes.ARETURN);
                                     }
                                     super.visitLabel(noOverride);
-                                    super.visitInsn(Opcodes.POP);
+                                    // The two returning branches leave their candidate on the
+                                    // stack for the null test; the boolean one consumes its own.
+                                    if (!existsQuery) super.visitInsn(Opcodes.POP);
                                     super.visitLabel(tryEnd);
                                     super.visitJumpInsn(Opcodes.GOTO, after);
                                     super.visitLabel(handler);
@@ -3787,9 +3765,62 @@ public class TrapGaintClientAgent {
         }
     }
 
+    private static volatile java.util.function.Function GUI_TEXTURED_FUNCTION;
+
+    /** Resolves the GUI_TEXTURED Function used by GuiGraphics in 1.21.2-1.21.5.
+     *  Mojang changed this parameter to RenderPipeline in 1.21.6. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static java.util.function.Function guiTexturedFunction(Object guiGraphics, Object id) {
+        java.util.function.Function cached = GUI_TEXTURED_FUNCTION;
+        if (cached != null) return cached;
+        if (guiGraphics == null || id == null) return null;
+        try {
+            Class<?> renderType = null;
+            for (java.lang.reflect.Method method : guiGraphics.getClass().getMethods()) {
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length != 10 || params[0] != java.util.function.Function.class
+                        || !params[1].isInstance(id)) continue;
+                java.lang.reflect.Type generic = method.getGenericParameterTypes()[0];
+                if (generic instanceof java.lang.reflect.ParameterizedType) {
+                    java.lang.reflect.Type[] typeArgs =
+                        ((java.lang.reflect.ParameterizedType) generic).getActualTypeArguments();
+                    if (typeArgs.length == 2 && typeArgs[1] instanceof Class) {
+                        renderType = (Class<?>) typeArgs[1];
+                        break;
+                    }
+                }
+            }
+            if (renderType == null) return null;
+            for (java.lang.reflect.Field field : renderType.getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())
+                        || !java.util.function.Function.class.isAssignableFrom(field.getType())) continue;
+                field.setAccessible(true);
+                Object value = field.get(null);
+                if (!(value instanceof java.util.function.Function)) continue;
+                Object rendered;
+                try {
+                    rendered = ((java.util.function.Function) value).apply(id);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                String description = String.valueOf(rendered).toLowerCase(java.util.Locale.ROOT);
+                if (description.contains("gui_textured") || description.contains("gui textured")) {
+                    GUI_TEXTURED_FUNCTION = (java.util.function.Function) value;
+                    debugLog("[TrapGaint] Resolved 1.21.2-1.21.5 GUI textured function: "
+                        + renderType.getName() + "." + field.getName());
+                    return GUI_TEXTURED_FUNCTION;
+                }
+            }
+        } catch (Throwable t) {
+            debugLog("[TrapGaint] GUI textured function resolution failed: " + t);
+        }
+        return null;
+    }
+
     private static void emitIconFromProperty(MethodVisitor mv, String ggeType,
             String propName, int x, int y, int w, int h) {
         net.bytebuddy.jar.asm.Label skipIcon = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label skipFunctionIcon = new net.bytebuddy.jar.asm.Label();
         mv.visitLdcInsn(propName);
         mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "getProperty",
             "(Ljava/lang/String;)Ljava/lang/String;", false);
@@ -3797,8 +3828,8 @@ public class TrapGaintClientAgent {
         mv.visitJumpInsn(Opcodes.IFNULL, skipIcon);
         mv.visitVarInsn(Opcodes.ASTORE, 10);
 
-        if (mcVersionNum >= 12102) {
-            // 1.21.2+: blit(RenderPipeline, Identifier, x, y, uOffset, vOffset, w, h, texW, texH)
+        if (mcVersionNum >= 12106) {
+            // 1.21.6+: blit(RenderPipeline, Identifier, x, y, uOffset, vOffset, w, h, texW, texH)
             mv.visitVarInsn(Opcodes.ALOAD, 2); // GGE
             mv.visitFieldInsn(Opcodes.GETSTATIC, mc("net/minecraft/client/renderer/RenderPipelines"),
                 mf("net/minecraft/client/renderer/RenderPipelines", "GUI_TEXTURED"),
@@ -3820,6 +3851,40 @@ public class TrapGaintClientAgent {
             String blitName2 = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, blitName2,
                 md("(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIFFIIII)V"), false);
+        } else if (mcVersionNum >= 12102) {
+            // 1.21.2-1.21.5: blit(Function<Identifier, RenderType>, Identifier, ...)
+            // The RenderType class and guiTextured method are obfuscated per release;
+            // resolve Minecraft's own Function from the live generic method signature.
+            mv.visitVarInsn(Opcodes.ALOAD, 10);
+            emitResourceLocationCreate(mv);
+            mv.visitVarInsn(Opcodes.ASTORE, 12);
+            mv.visitVarInsn(Opcodes.ALOAD, 2);
+            mv.visitVarInsn(Opcodes.ALOAD, 12);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                "org/trapgaint/client/agent/TrapGaintClientAgent",
+                "guiTexturedFunction",
+                "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/function/Function;", false);
+            mv.visitVarInsn(Opcodes.ASTORE, 13);
+            mv.visitVarInsn(Opcodes.ALOAD, 13);
+            mv.visitJumpInsn(Opcodes.IFNULL, skipFunctionIcon);
+            mv.visitVarInsn(Opcodes.ALOAD, 2);
+            mv.visitVarInsn(Opcodes.ALOAD, 13);
+            mv.visitVarInsn(Opcodes.ALOAD, 12);
+            pushOffset(mv, 6, x);
+            pushOffset(mv, 7, y);
+            mv.visitInsn(Opcodes.FCONST_0);
+            mv.visitInsn(Opcodes.FCONST_0);
+            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
+            else mv.visitIntInsn(Opcodes.SIPUSH, w);
+            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
+            else mv.visitIntInsn(Opcodes.SIPUSH, h);
+            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
+            else mv.visitIntInsn(Opcodes.SIPUSH, w);
+            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
+            else mv.visitIntInsn(Opcodes.SIPUSH, h);
+            String blitName2 = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, blitName2,
+                md("(Ljava/util/function/Function;Lnet/minecraft/resources/Identifier;IIFFIIII)V"), false);
         } else if (mcVersionNum >= 12000) {
             // 1.20-1.21.1: gg.blit(Identifier, x, y, u, v, w, h, texW, texH)
             mv.visitVarInsn(Opcodes.ALOAD, 2);
@@ -3976,6 +4041,8 @@ public class TrapGaintClientAgent {
 
         net.bytebuddy.jar.asm.Label afterIcon = new net.bytebuddy.jar.asm.Label();
         mv.visitJumpInsn(Opcodes.GOTO, afterIcon);
+        mv.visitLabel(skipFunctionIcon);
+        mv.visitJumpInsn(Opcodes.GOTO, afterIcon);
         mv.visitLabel(skipIcon);
         mv.visitInsn(Opcodes.POP);
         mv.visitLabel(afterIcon);
@@ -4039,6 +4106,721 @@ public class TrapGaintClientAgent {
         mv.visitLabel(end);
     }
 
+    /** Emit `HudMods.<method>(arg1)` reflectively through the system class loader
+     *  (HudMods lives on the app class path, the game does not), wrapped in its own
+     *  catch-all: a HudMods failure must never take down a vanilla render. */
+    private static void emitHudModsCall(MethodVisitor mv, String method) {
+        net.bytebuddy.jar.asm.Label hudTry = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label hudTryEnd = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label hudCatch = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label afterHud = new net.bytebuddy.jar.asm.Label();
+        mv.visitTryCatchBlock(hudTry, hudTryEnd, hudCatch, "java/lang/Throwable");
+        mv.visitLabel(hudTry);
+        mv.visitLdcInsn("org.trapgaint.client.agent.HudMods");
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/ClassLoader",
+            "getSystemClassLoader", "()Ljava/lang/ClassLoader;", false);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Class",
+            "forName", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;", false);
+        mv.visitLdcInsn(method);
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Class");
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitInsn(Opcodes.ICONST_0);
+        mv.visitLdcInsn(net.bytebuddy.jar.asm.Type.getType("Ljava/lang/Object;"));
+        mv.visitInsn(Opcodes.AASTORE);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class",
+            "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", false);
+        mv.visitInsn(Opcodes.ACONST_NULL);
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitInsn(Opcodes.ICONST_0);
+        mv.visitVarInsn(Opcodes.ALOAD, 1);
+        mv.visitInsn(Opcodes.AASTORE);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Method",
+            "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitLabel(hudTryEnd);
+        mv.visitJumpInsn(Opcodes.GOTO, afterHud);
+        mv.visitLabel(hudCatch);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitLabel(afterHud);
+    }
+
+    /** Published by screenTransform when the base Screen of a wrapperless era
+     *  (1.17-1.18) was bracketed: the class every direct subclass extends, and
+     *  the render override to bracket in each of them. The JVM always loads a
+     *  superclass first, so these are set before any subclass can reach
+     *  darkOverrideTransform. */
+    static volatile String darkOverrideOwner;
+    static volatile String darkOverrideName;
+    static volatile String darkOverrideDesc;
+
+    /** 1.17-1.18 only: bracket a direct Screen subclass's render override, so
+     *  what it paints before super.render() - for a container screen the whole
+     *  panel texture - is tinted too. The hook methods are inherited from the
+     *  base. Nesting with the base bracket is harmless: enter sets the same
+     *  multiplier twice, and the inner exit only costs the labels and the
+     *  tooltip, drawn after super.render(), their tint. */
+    static byte[] darkOverrideTransform(String className, byte[] classfileBuffer) {
+        try {
+            final String base = darkOverrideOwner;
+            if (base == null || className == null || className.equals(base)) return null;
+            final net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(classfileBuffer);
+            if (!base.equals(cr.getSuperName())) return null;
+            final String owner = className;
+            final boolean[] bracketed = {false};
+            net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
+                net.bytebuddy.jar.asm.ClassWriter.COMPUTE_FRAMES) {
+                @Override protected String getCommonSuperClass(String t1, String t2) { return "java/lang/Object"; }
+            };
+            net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
+                    MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
+                    if ((access & Opcodes.ACC_STATIC) != 0 || (access & Opcodes.ACC_ABSTRACT) != 0
+                        || !name.equals(darkOverrideName) || !desc.equals(darkOverrideDesc)) return mv;
+                    bracketed[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            super.visitVarInsn(Opcodes.ALOAD, 0);
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, owner,
+                                "trapgaint$darkEnter", "(Ljava/lang/Object;)V", false);
+                        }
+                        @Override
+                        public void visitInsn(int opcode) {
+                            if (opcode == Opcodes.RETURN) {
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, owner,
+                                    "trapgaint$darkExit", "(Ljava/lang/Object;)V", false);
+                            }
+                            super.visitInsn(opcode);
+                        }
+                    };
+                }
+            };
+            cr.accept(cv, 0);
+            if (!bracketed[0]) return null;
+            debugLog("[TrapGaint] Dark theme bracket added to " + className + "." + darkOverrideName);
+            return cw.toByteArray();
+        } catch (Throwable e) {
+            debugLog("[TrapGaint] Dark theme override bracket FAILED: " + e);
+        }
+        return null;
+    }
+
+    /** The Screen half of the mod menu and the Dark Theme: injects the mod
+     *  menu overlay hook into the Screen base (and the title screen), and
+     *  brackets the per-frame screen render entry with trapgaint$darkEnter/
+     *  darkExit so the drawing-layer multiplier is only on while vanilla
+     *  paints a screen. Every other class is offered to darkOverrideTransform.
+     *  Returns null - the transformer contract for "left alone" - on any
+     *  failure. Package-private so the offline test can hand it a real class
+     *  from a real jar. */
+    static byte[] screenTransform(String className, byte[] classfileBuffer) {
+        try {
+            if (className == null) return null;
+            boolean isScreenBase = (className.endsWith("/Screen") && className.contains("gui/screen"))
+                || isNamedClass(className, "net/minecraft/client/gui/screens/Screen");
+            boolean isTitleScreen = (className.contains("TitleScreen") && className.contains("gui/screen"))
+                || isNamedClass(className, "net/minecraft/client/gui/screens/TitleScreen");
+            if (!isScreenBase && !isTitleScreen) return darkOverrideTransform(className, classfileBuffer);
+            final boolean isBase = isScreenBase;
+            debugLog("[TrapGaint] Transforming " + (isBase ? "Screen" : "TitleScreen") + " for mod menu: " + className);
+            byte[] patched = classfileBuffer.clone();
+            int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
+            if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
+            net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(patched);
+            net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
+                net.bytebuddy.jar.asm.ClassWriter.COMPUTE_FRAMES) {
+                @Override protected String getCommonSuperClass(String t1, String t2) { return "java/lang/Object"; }
+            };
+            final String screenClass = className;
+            final String[] ggeType = {null};
+            final String[] fontFieldType = {null};
+            final boolean[] injected = {false};
+            final boolean[] veiled = {false};
+            // The dark bracket goes on the outermost per-frame screen entry.
+            // Since 1.19.3 that is not render() but a wrapper the game
+            // renderer calls - renderWithTooltip, and in 26.x
+            // extractRenderStateWithTooltipAndSubtitles - which no container
+            // screen overrides. render() they DO override, and the panel
+            // texture is drawn there before super.render(), where a bracket
+            // on the base method cannot see it. The wrapper is found by
+            // shape: the one render-shaped method of this class that calls
+            // render on it. 1.17-1.18 have no wrapper, so render itself is
+            // bracketed here and every direct subclass override gets a
+            // bracket of its own as it loads (darkOverrideTransform).
+            final String obfScreenRender = mm("net/minecraft/client/gui/screens/Screen", "render");
+            final String[] darkName = {null}, darkDesc = {null};
+            if (isBase && mcVersionNum >= 11600) {
+                final String[] renderName = {null}, renderDesc = {null};
+                cr.accept(new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, final String name, final String desc, String sig, String[] exc) {
+                        if ((access & Opcodes.ACC_STATIC) != 0
+                            || !desc.startsWith("(L") || !desc.endsWith("IIF)V")) return null;
+                        boolean isRender = name.equals("render") || name.equals(obfScreenRender)
+                            || name.equals("extractRenderState");
+                        if (isRender) {
+                            renderName[0] = name;
+                            renderDesc[0] = desc;
+                            return null;
+                        }
+                        if (darkName[0] != null) return null;
+                        return new MethodVisitor(Opcodes.ASM9) {
+                            @Override
+                            public void visitMethodInsn(int op, String owner, String n, String d, boolean itf) {
+                                if (op == Opcodes.INVOKEVIRTUAL && owner.equals(screenClass) && d.equals(desc)
+                                    && (n.equals("render") || n.equals(obfScreenRender)
+                                        || n.equals("extractRenderState"))) {
+                                    darkName[0] = name;
+                                    darkDesc[0] = desc;
+                                }
+                            }
+                        };
+                    }
+                }, net.bytebuddy.jar.asm.ClassReader.SKIP_DEBUG | net.bytebuddy.jar.asm.ClassReader.SKIP_FRAMES);
+                if (darkName[0] == null && renderName[0] != null) {
+                    darkName[0] = renderName[0];
+                    darkDesc[0] = renderDesc[0];
+                    darkOverrideName = renderName[0];
+                    darkOverrideDesc = renderDesc[0];
+                    darkOverrideOwner = screenClass;
+                }
+            }
+            net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public net.bytebuddy.jar.asm.FieldVisitor visitField(int access, String name, String desc, String sig, Object value) {
+                    if (name.equals("font") && desc.startsWith("L") && desc.endsWith(";")) {
+                        fontFieldType[0] = desc.substring(1, desc.length() - 1);
+                    }
+                    return super.visitField(access, name, desc, sig, value);
+                }
+                @Override
+                public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exc) {
+                    MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
+                    if ((access & Opcodes.ACC_STATIC) != 0) return mv;
+                    // The Dark Theme brackets the per-frame entry the
+                    // pre-scan above picked: the multiplier patched into
+                    // the drawing layer goes on before vanilla paints a
+                    // screen and off again after, so nothing drawn outside
+                    // a screen is ever tinted. That is NOT where the mod
+                    // menu goes on 1.20+, which is the background pass,
+                    // before any widget is drawn - hence a hook of its
+                    // own. Both may still land on the same method
+                    // (1.16-1.18), so the two are tracked separately and
+                    // emitted in draw order.
+                    boolean veilHere = false;
+                    if (!veiled[0] && isBase
+                        && name.equals(darkName[0]) && desc.equals(darkDesc[0])) {
+                        veilHere = true;
+                        veiled[0] = true;
+                        debugLog("[TrapGaint] Hooking Screen." + name + desc + " for the dark theme");
+                    }
+                    boolean menuHere = false;
+                    if (!injected[0]) {
+                        boolean matched = false;
+                        if (mcVersionNum >= 12000) {
+                            // 1.20+: match renderBackground/extractBackground with GuiGraphics param
+                            String obfRenderBg = mm("net/minecraft/client/gui/screens/Screen", "renderBackground");
+                            if ((name.equals("extractBackground") || name.equals("renderBackground") || name.equals(obfRenderBg)) &&
+                                desc.endsWith("IIF)V") &&
+                                (desc.contains("GuiGraphicsExtractor") || desc.contains("GuiGraphics")
+                                 || desc.contains("L" + mc("net/minecraft/client/gui/GuiGraphics") + ";"))) {
+                                int lIdx = desc.indexOf('L');
+                                int semiIdx = desc.indexOf(';');
+                                if (lIdx >= 0 && semiIdx > lIdx) {
+                                    ggeType[0] = desc.substring(lIdx + 1, semiIdx);
+                                    matched = true;
+                                }
+                            }
+                        } else if (mcVersionNum >= 11700) {
+                            // 1.17-1.19: match render(PoseStack, int, int, float)
+                            String obfRender = mm("net/minecraft/client/gui/screens/Screen", "render");
+                            if ((name.equals("render") || name.equals(obfRender)) && desc.endsWith("IIF)V") && desc.startsWith("(L")) {
+                                int lIdx = desc.indexOf('L');
+                                int semiIdx = desc.indexOf(';');
+                                if (lIdx >= 0 && semiIdx > lIdx) {
+                                    ggeType[0] = desc.substring(lIdx + 1, semiIdx);
+                                    matched = true;
+                                }
+                            }
+                        } else if (mcVersionNum >= 11400) {
+                            // 1.14-1.16: match render with possible MatrixStack param or just (IIF)V
+                            String obfRender = mm("net/minecraft/client/gui/screens/Screen", "render");
+                            if ((name.equals("render") || name.equals(obfRender)) && desc.endsWith("IIF)V")) {
+                                if (desc.startsWith("(L")) {
+                                    int lIdx = desc.indexOf('L');
+                                    int semiIdx = desc.indexOf(';');
+                                    if (lIdx >= 0 && semiIdx > lIdx) {
+                                        ggeType[0] = desc.substring(lIdx + 1, semiIdx);
+                                    }
+                                } else {
+                                    ggeType[0] = "java/lang/Object";
+                                }
+                                matched = true;
+                            }
+                        } else {
+                            // 1.8-1.13: match drawScreen or obfuscated render with (IIF)V
+                            String obfRender = mm("net/minecraft/client/gui/screens/Screen", "render");
+                            String obfDrawScreen = mm("net/minecraft/client/gui/GuiScreen", "drawScreen");
+                            if ((name.equals("drawScreen") || name.equals("render") || name.equals(obfRender) || name.equals(obfDrawScreen)) &&
+                                desc.equals("(IIF)V")) {
+                                ggeType[0] = "java/lang/Object";
+                                matched = true;
+                            }
+                        }
+                        if (matched) {
+                            injected[0] = true;
+                            menuHere = true;
+                            debugLog("[TrapGaint] Hooking Screen." + name + " gg=" + ggeType[0]);
+                        }
+                    }
+                    if (!veilHere && !menuHere) return mv;
+                    final boolean doVeil = veilHere, doMenu = menuHere;
+                    final String ggType = ggeType[0];
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            if (doVeil) {
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, screenClass,
+                                    "trapgaint$darkEnter", "(Ljava/lang/Object;)V", false);
+                            }
+                        }
+                        @Override
+                        public void visitInsn(int opcode) {
+                            if (opcode == Opcodes.RETURN) {
+                                if (doVeil) {
+                                    super.visitVarInsn(Opcodes.ALOAD, 0);
+                                    super.visitVarInsn(Opcodes.ALOAD, 1);
+                                    super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, screenClass,
+                                        "trapgaint$darkExit", "(Ljava/lang/Object;)V", false);
+                                }
+                                if (doMenu) {
+                                    super.visitVarInsn(Opcodes.ALOAD, 0);
+                                    if (mcVersionNum >= 11600 && !ggType.equals("java/lang/Object")) {
+                                        super.visitVarInsn(Opcodes.ALOAD, 1);
+                                    } else {
+                                        super.visitInsn(Opcodes.ACONST_NULL);
+                                    }
+                                    super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, screenClass,
+                                        "trapgaint$renderModMenu", "(Ljava/lang/Object;)V", false);
+                                }
+                            }
+                            super.visitInsn(opcode);
+                        }
+                    };
+                }
+                @Override
+                public void visitEnd() {
+                    if (injected[0] && ggeType[0] != null && isBase) {
+                        String ft = fontFieldType[0] != null ? fontFieldType[0] : mc("net/minecraft/client/gui/Font");
+                        generateModMenuMethod(cv, screenClass, ggeType[0], ft, false);
+                    }
+                    if (veiled[0] && isBase) generateDarkHooks(cv, screenClass);
+                    super.visitEnd();
+                }
+            };
+            cr.accept(cv, 0);
+            if (injected[0] || veiled[0]) {
+                byte[] result = cw.toByteArray();
+                if (originalMajor > 65) {
+                    result[6] = (byte)((originalMajor >> 8) & 0xFF);
+                    result[7] = (byte)(originalMajor & 0xFF);
+                }
+                // Half of what decides whether the Dark Theme card appears:
+                // the multiplier has a switch. The other half is the
+                // drawing layer actually carrying one (trapgaint.guitint).
+                if (veiled[0]) System.setProperty("trapgaint.darkhook", "render");
+                debugLog("[TrapGaint] Screen mod menu injection complete");
+                return result;
+            }
+        } catch (Throwable e) {
+            debugLog("[TrapGaint] Screen mod menu transform FAILED: " + e);
+        }
+        return null;
+    }
+
+    /** Multiply the colour of the version's innermost GUI texture blit by a field
+     *  this adds, so HudMods can dim vanilla chrome without drawing anything.
+     *  Returns null - the transformer contract for "left alone" - for any class
+     *  that is not the drawing layer, any version older than 1.17 (no shader
+     *  colour to bracket), and any failure. Package-private so the offline test
+     *  can hand it a real class from a real jar. */
+    static byte[] tintTransform(String className, byte[] classfileBuffer) {
+        try {
+            if (className == null || mcVersionNum < 11700) return null;
+            if (!isGuiDrawClass(className)) return null;
+            byte[] patched = classfileBuffer.clone();
+            int originalMajor = ((patched[6] & 0xFF) << 8) | (patched[7] & 0xFF);
+            if (originalMajor > 65) { patched[6] = 0; patched[7] = 65; }
+            final net.bytebuddy.jar.asm.ClassReader cr = new net.bytebuddy.jar.asm.ClassReader(patched);
+
+            // Pass one: which methods carry a colour, and in what form.
+            final java.util.Set<String> intColour = new java.util.HashSet<String>();
+            final java.util.Set<String> rgbColour = new java.util.HashSet<String>();
+            final java.util.Set<String> noColour = new java.util.HashSet<String>();
+            final boolean[] viewBlit = {false};
+            cr.accept(new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public MethodVisitor visitMethod(int access, String name, String desc,
+                                                 String sig, String[] exc) {
+                    if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) == 0
+                        && blitShape(desc)) {
+                        String key = name + desc;
+                        if (desc.endsWith("FFFFI)V")) {
+                            intColour.add(key);
+                            if (desc.indexOf(GPU_TEXTURE_VIEW) >= 0) viewBlit[0] = true;
+                        } else if (desc.endsWith("FFFFFFFF)V")) {
+                            rgbColour.add(key);
+                        } else {
+                            noColour.add(key);
+                        }
+                    }
+                    return null;
+                }
+            }, net.bytebuddy.jar.asm.ClassReader.SKIP_CODE
+             | net.bytebuddy.jar.asm.ClassReader.SKIP_DEBUG
+             | net.bytebuddy.jar.asm.ClassReader.SKIP_FRAMES);
+            if (!intColour.isEmpty()) {
+                // 1.21.6+ has an outer blit that resolves a texture and hands its
+                // colour to the inner one. Only the inner ones may multiply, or
+                // the tint squares itself.
+                if (viewBlit[0]) {
+                    java.util.Iterator<String> it = intColour.iterator();
+                    while (it.hasNext()) if (it.next().indexOf(GPU_TEXTURE_VIEW) < 0) it.remove();
+                }
+                // Where the blit carries its own colour, that is the only rule
+                // that applies.
+                rgbColour.clear();
+                noColour.clear();
+            }
+            if (intColour.isEmpty() && rgbColour.isEmpty() && noColour.isEmpty()) return null;
+
+            // Pass two: multiply the colour on the way in.
+            net.bytebuddy.jar.asm.ClassWriter cw = new net.bytebuddy.jar.asm.ClassWriter(cr,
+                net.bytebuddy.jar.asm.ClassWriter.COMPUTE_FRAMES) {
+                @Override protected String getCommonSuperClass(String t1, String t2) { return "java/lang/Object"; }
+            };
+            final String owner = className;
+            net.bytebuddy.jar.asm.ClassVisitor cv = new net.bytebuddy.jar.asm.ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String name, String desc,
+                                                 String sig, String[] exc) {
+                    MethodVisitor mv = super.visitMethod(access, name, desc, sig, exc);
+                    String key = name + desc;
+                    final int mode = intColour.contains(key) ? 1
+                        : rgbColour.contains(key) ? 2
+                        : noColour.contains(key) ? 3 : 0;
+                    if (mode == 0 || mv == null) return mv;
+                    debugLog("[TrapGaint] Dark theme rule " + mode + " on " + name + desc);
+                    // One slot past the last argument: the colour sits just below it.
+                    final int end = ((access & Opcodes.ACC_STATIC) != 0 ? 0 : 1) + argSlots(desc);
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            if (mode == 1) {
+                                super.visitVarInsn(Opcodes.ILOAD, end - 1);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, owner,
+                                    "trapgaint$tint", "(I)I", false);
+                                super.visitVarInsn(Opcodes.ISTORE, end - 1);
+                            } else if (mode == 2) {
+                                for (int s = end - 4; s <= end - 2; s++) {   // r,g,b; alpha stays
+                                    super.visitVarInsn(Opcodes.FLOAD, s);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, owner,
+                                        "trapgaint$dim", "(F)F", false);
+                                    super.visitVarInsn(Opcodes.FSTORE, s);
+                                }
+                            } else {
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, owner,
+                                    "trapgaint$push", "()V", false);
+                            }
+                        }
+                        @Override
+                        public void visitInsn(int opcode) {
+                            if (mode == 3 && (opcode == Opcodes.RETURN || opcode == Opcodes.ATHROW)) {
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, owner,
+                                    "trapgaint$pop", "()V", false);
+                            }
+                            super.visitInsn(opcode);
+                        }
+                    };
+                }
+                @Override
+                public void visitEnd() {
+                    generateTintHelpers(this, owner, !intColour.isEmpty(),
+                        !rgbColour.isEmpty(), !noColour.isEmpty());
+                    super.visitEnd();
+                }
+            };
+            cr.accept(cv, 0);
+            byte[] result = cw.toByteArray();
+            if (originalMajor > 65) {
+                result[6] = (byte)((originalMajor >> 8) & 0xFF);
+                result[7] = (byte)(originalMajor & 0xFF);
+            }
+            // The other half of the Dark Theme card's gate, and where HudMods
+            // learns which class holds the switch: on 26.x the blits live beside
+            // the graphics object, not on it.
+            System.setProperty("trapgaint.guitint", className);
+            debugLog("[TrapGaint] Dark theme multiplier installed in " + className);
+            return result;
+        } catch (Throwable e) {
+            debugLog("[TrapGaint] Dark theme transform FAILED: " + e);
+        }
+        return null;
+    }
+
+    /** The one blaze3d type that never gets obfuscated and only the innermost
+     *  1.21.6+ blits take: how the outer, already-tinted blit is told apart. */
+    private static final String GPU_TEXTURE_VIEW = "Lcom/mojang/blaze3d/textures/GpuTextureView;";
+
+    /** The class that owns every GUI texture draw, under each name it has had.
+     *  26.x moved the draws out of GuiGraphics into an extractor beside it and
+     *  ships them unobfuscated, so a literal match covers that one. */
+    private static boolean isGuiDrawClass(String className) {
+        return isNamedClass(className, "net/minecraft/client/gui/GuiGraphics")
+            || isNamedClass(className, "net/minecraft/client/gui/GuiGraphicsExtractor")
+            || isNamedClass(className, "net/minecraft/client/gui/GuiComponent")
+            || isNamedClass(className, "net/minecraft/client/gui/DrawableHelper")
+            || className.equals("net/minecraft/class_332");
+    }
+
+    /** Slots the arguments of this descriptor occupy, so the trailing colour can
+     *  be found by counting back from the end. */
+    private static int argSlots(String desc) {
+        int slots = 0;
+        for (net.bytebuddy.jar.asm.Type t : net.bytebuddy.jar.asm.Type.getArgumentTypes(desc)) {
+            slots += t.getSize();
+        }
+        return slots;
+    }
+
+    /** True for the innermost blit of one of the three eras: a void method whose
+     *  arguments end in a colour - a single packed int, or r,g,b,a - or, where
+     *  the blit has no colour argument at all, in the plain u,v run. The leading
+     *  object and the argument count are what keep particle packets and feature
+     *  renderers, which share those tails, out. */
+    private static boolean blitShape(String desc) {
+        if (desc == null || !desc.startsWith("(L") || !desc.endsWith(")V")) return false;
+        int slots = argSlots(desc);
+        if (desc.endsWith("FFFFI)V")) {
+            return slots >= 9
+                && (desc.startsWith("(Lcom/mojang/blaze3d/pipeline/RenderPipeline;")
+                    || desc.startsWith("(Ljava/util/function/Function;"));
+        }
+        if (desc.endsWith("FFFFFFFF)V")) return slots >= 13;
+        if (desc.endsWith("IIIIIFFFF)V")) return slots >= 10;
+        return false;
+    }
+
+    /** Adds the Dark Theme's switch and whichever multipliers the injected blits
+     *  call. All of it is arithmetic on the class's own static field, so a
+     *  patched blit never reaches across class loaders and cannot throw; the
+     *  shader-colour pair, the only one that touches game code, carries its own
+     *  catch-all. trapgaint$k is 0 when the theme is off. */
+    private static void generateTintHelpers(net.bytebuddy.jar.asm.ClassVisitor cv, String owner,
+                                            boolean intColour, boolean rgbColour, boolean shader) {
+        net.bytebuddy.jar.asm.FieldVisitor fv = cv.visitField(
+            Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC, "trapgaint$k", "I", null, null);
+        if (fv != null) fv.visitEnd();
+        if (intColour) emitTintInt(cv, owner);
+        if (rgbColour) emitTintFloat(cv, owner);
+        if (shader) emitTintShader(cv, owner);
+    }
+
+    /** trapgaint$tint(argb): scales r, g and b by k/256 and leaves alpha alone.
+     *  Each channel is masked after the shift, so even a nonsense k cannot bleed
+     *  one channel into the next. */
+    private static void emitTintInt(net.bytebuddy.jar.asm.ClassVisitor cv, String owner) {
+        MethodVisitor mv = cv.visitMethod(
+            Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
+            "trapgaint$tint", "(I)I", null, null);
+        mv.visitCode();
+        net.bytebuddy.jar.asm.Label on = new net.bytebuddy.jar.asm.Label();
+        mv.visitFieldInsn(Opcodes.GETSTATIC, owner, "trapgaint$k", "I");
+        mv.visitVarInsn(Opcodes.ISTORE, 1);
+        mv.visitVarInsn(Opcodes.ILOAD, 1);
+        mv.visitJumpInsn(Opcodes.IFGT, on);
+        mv.visitVarInsn(Opcodes.ILOAD, 0);
+        mv.visitInsn(Opcodes.IRETURN);
+        mv.visitLabel(on);
+        mv.visitVarInsn(Opcodes.ILOAD, 0);
+        mv.visitLdcInsn(Integer.valueOf(0xFF000000));
+        mv.visitInsn(Opcodes.IAND);
+        for (int shift = 16; shift >= 0; shift -= 8) {
+            mv.visitVarInsn(Opcodes.ILOAD, 0);
+            if (shift > 0) {
+                mv.visitIntInsn(Opcodes.BIPUSH, shift);
+                mv.visitInsn(Opcodes.IUSHR);
+            }
+            mv.visitIntInsn(Opcodes.SIPUSH, 255);
+            mv.visitInsn(Opcodes.IAND);
+            mv.visitVarInsn(Opcodes.ILOAD, 1);
+            mv.visitInsn(Opcodes.IMUL);
+            mv.visitIntInsn(Opcodes.BIPUSH, 8);
+            mv.visitInsn(Opcodes.ISHR);
+            mv.visitIntInsn(Opcodes.SIPUSH, 255);
+            mv.visitInsn(Opcodes.IAND);
+            if (shift > 0) {
+                mv.visitIntInsn(Opcodes.BIPUSH, shift);
+                mv.visitInsn(Opcodes.ISHL);
+            }
+            mv.visitInsn(Opcodes.IOR);
+        }
+        mv.visitInsn(Opcodes.IRETURN);
+        mv.visitMaxs(4, 2);
+        mv.visitEnd();
+    }
+
+    /** trapgaint$dim(v): one channel of a float colour, scaled by k/256. */
+    private static void emitTintFloat(net.bytebuddy.jar.asm.ClassVisitor cv, String owner) {
+        MethodVisitor mv = cv.visitMethod(
+            Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
+            "trapgaint$dim", "(F)F", null, null);
+        mv.visitCode();
+        net.bytebuddy.jar.asm.Label on = new net.bytebuddy.jar.asm.Label();
+        mv.visitFieldInsn(Opcodes.GETSTATIC, owner, "trapgaint$k", "I");
+        mv.visitVarInsn(Opcodes.ISTORE, 1);
+        mv.visitVarInsn(Opcodes.ILOAD, 1);
+        mv.visitJumpInsn(Opcodes.IFGT, on);
+        mv.visitVarInsn(Opcodes.FLOAD, 0);
+        mv.visitInsn(Opcodes.FRETURN);
+        mv.visitLabel(on);
+        mv.visitVarInsn(Opcodes.FLOAD, 0);
+        mv.visitVarInsn(Opcodes.ILOAD, 1);
+        mv.visitInsn(Opcodes.I2F);
+        mv.visitLdcInsn(Float.valueOf(256.0F));
+        mv.visitInsn(Opcodes.FDIV);
+        mv.visitInsn(Opcodes.FMUL);
+        mv.visitInsn(Opcodes.FRETURN);
+        mv.visitMaxs(3, 2);
+        mv.visitEnd();
+    }
+
+    private static final String RENDER_SYSTEM = "com/mojang/blaze3d/systems/RenderSystem";
+
+    /** trapgaint$push/pop: for the eras whose plain blit carries no colour of its
+     *  own, the shader colour is the only knob, so the pair brackets that one
+     *  method - multiply what is already set on the way in, put it back on the
+     *  way out. Nothing else of vanilla's, text included, is inside the bracket.
+     *  These two are the only generated code that calls game code, so both carry
+     *  a catch-all: a version without a shader colour must cost the blit nothing
+     *  beyond the failed lookup. */
+    private static void emitTintShader(net.bytebuddy.jar.asm.ClassVisitor cv, String owner) {
+        final String[] saves = {"trapgaint$sr", "trapgaint$sg", "trapgaint$sb", "trapgaint$sa"};
+        for (int i = 0; i < saves.length; i++) {
+            net.bytebuddy.jar.asm.FieldVisitor fv = cv.visitField(
+                Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC, saves[i], "F", null, null);
+            if (fv != null) fv.visitEnd();
+        }
+        net.bytebuddy.jar.asm.FieldVisitor heldF = cv.visitField(
+            Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC, "trapgaint$held", "Z", null, null);
+        if (heldF != null) heldF.visitEnd();
+        MethodVisitor mv = cv.visitMethod(
+            Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
+            "trapgaint$push", "()V", null, null);
+        mv.visitCode();
+        net.bytebuddy.jar.asm.Label tryStart = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label tryEnd = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label handler = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label done = new net.bytebuddy.jar.asm.Label();
+        mv.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Throwable");
+        mv.visitLabel(tryStart);
+        mv.visitFieldInsn(Opcodes.GETSTATIC, owner, "trapgaint$k", "I");
+        mv.visitVarInsn(Opcodes.ISTORE, 0);
+        mv.visitVarInsn(Opcodes.ILOAD, 0);
+        mv.visitJumpInsn(Opcodes.IFLE, done);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, RENDER_SYSTEM, "getShaderColor", "()[F", false);
+        mv.visitVarInsn(Opcodes.ASTORE, 1);
+        mv.visitVarInsn(Opcodes.ALOAD, 1);
+        mv.visitJumpInsn(Opcodes.IFNULL, done);
+        mv.visitVarInsn(Opcodes.ALOAD, 1);
+        mv.visitInsn(Opcodes.ARRAYLENGTH);
+        mv.visitInsn(Opcodes.ICONST_4);
+        mv.visitJumpInsn(Opcodes.IF_ICMPLT, done);
+        for (int i = 0; i < 4; i++) {
+            mv.visitVarInsn(Opcodes.ALOAD, 1);
+            mv.visitInsn(Opcodes.ICONST_0 + i);
+            mv.visitInsn(Opcodes.FALOAD);
+            mv.visitFieldInsn(Opcodes.PUTSTATIC, owner, saves[i], "F");
+        }
+        mv.visitInsn(Opcodes.ICONST_1);
+        mv.visitFieldInsn(Opcodes.PUTSTATIC, owner, "trapgaint$held", "Z");
+        mv.visitVarInsn(Opcodes.ILOAD, 0);
+        mv.visitInsn(Opcodes.I2F);
+        mv.visitLdcInsn(Float.valueOf(256.0F));
+        mv.visitInsn(Opcodes.FDIV);
+        mv.visitVarInsn(Opcodes.FSTORE, 2);
+        for (int i = 0; i < 3; i++) {
+            mv.visitFieldInsn(Opcodes.GETSTATIC, owner, saves[i], "F");
+            mv.visitVarInsn(Opcodes.FLOAD, 2);
+            mv.visitInsn(Opcodes.FMUL);
+        }
+        mv.visitFieldInsn(Opcodes.GETSTATIC, owner, saves[3], "F");
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, RENDER_SYSTEM, "setShaderColor", "(FFFF)V", false);
+        mv.visitLabel(tryEnd);
+        mv.visitJumpInsn(Opcodes.GOTO, done);
+        mv.visitLabel(handler);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitLabel(done);
+        mv.visitInsn(Opcodes.RETURN);
+        mv.visitMaxs(5, 3);
+        mv.visitEnd();
+        mv = cv.visitMethod(
+            Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
+            "trapgaint$pop", "()V", null, null);
+        mv.visitCode();
+        net.bytebuddy.jar.asm.Label pTry = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label pTryEnd = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label pHandler = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label pDone = new net.bytebuddy.jar.asm.Label();
+        mv.visitTryCatchBlock(pTry, pTryEnd, pHandler, "java/lang/Throwable");
+        mv.visitLabel(pTry);
+        mv.visitFieldInsn(Opcodes.GETSTATIC, owner, "trapgaint$held", "Z");
+        mv.visitJumpInsn(Opcodes.IFEQ, pDone);
+        mv.visitInsn(Opcodes.ICONST_0);
+        mv.visitFieldInsn(Opcodes.PUTSTATIC, owner, "trapgaint$held", "Z");
+        for (int i = 0; i < 4; i++) mv.visitFieldInsn(Opcodes.GETSTATIC, owner, saves[i], "F");
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, RENDER_SYSTEM, "setShaderColor", "(FFFF)V", false);
+        mv.visitLabel(pTryEnd);
+        mv.visitJumpInsn(Opcodes.GOTO, pDone);
+        mv.visitLabel(pHandler);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitLabel(pDone);
+        mv.visitInsn(Opcodes.RETURN);
+        mv.visitMaxs(4, 1);
+        mv.visitEnd();
+    }
+
+    /** Two one-line siblings of trapgaint$renderModMenu, one at each end of
+     *  Screen.render: HudMods switches the Dark Theme multiplier on for the
+     *  screen about to draw and off again when it is done. */
+    private static void generateDarkHooks(net.bytebuddy.jar.asm.ClassVisitor cv, String screenClass) {
+        debugLog("[TrapGaint] Generating trapgaint$darkEnter/darkExit in " + screenClass);
+        String[][] hooks = {{"trapgaint$darkEnter", "screenEnter"}, {"trapgaint$darkExit", "screenExit"}};
+        for (String[] hook : hooks) {
+            MethodVisitor mv = cv.visitMethod(
+                Opcodes.ACC_PUBLIC | Opcodes.ACC_SYNTHETIC,
+                hook[0], "(Ljava/lang/Object;)V", null, null);
+            mv.visitCode();
+            emitHudModsCall(mv, hook[1]);
+            mv.visitInsn(Opcodes.RETURN);
+            mv.visitMaxs(6, 2);
+            mv.visitEnd();
+        }
+    }
+
     private static void generateModMenuMethod(net.bytebuddy.jar.asm.ClassVisitor cv,
             String screenClass, String guiGraphicsType, String fontType, boolean hudBridge) {
         debugLog("[TrapGaint] Generating trapgaint$renderModMenu in " + screenClass
@@ -4054,42 +4836,7 @@ public class TrapGaintClientAgent {
         // the Java-side mods panel. Own try/catch: a HudMods failure must never take
         // down the vanilla HUD render.
         if (hudBridge && mcVersionNum >= 11600) {
-            net.bytebuddy.jar.asm.Label hudTry = new net.bytebuddy.jar.asm.Label();
-            net.bytebuddy.jar.asm.Label hudTryEnd = new net.bytebuddy.jar.asm.Label();
-            net.bytebuddy.jar.asm.Label hudCatch = new net.bytebuddy.jar.asm.Label();
-            net.bytebuddy.jar.asm.Label afterHud = new net.bytebuddy.jar.asm.Label();
-            mv.visitTryCatchBlock(hudTry, hudTryEnd, hudCatch, "java/lang/Throwable");
-            mv.visitLabel(hudTry);
-            mv.visitLdcInsn("org.trapgaint.client.agent.HudMods");
-            mv.visitInsn(Opcodes.ICONST_1);
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/ClassLoader",
-                "getSystemClassLoader", "()Ljava/lang/ClassLoader;", false);
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Class",
-                "forName", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;", false);
-            mv.visitLdcInsn("render");
-            mv.visitInsn(Opcodes.ICONST_1);
-            mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Class");
-            mv.visitInsn(Opcodes.DUP);
-            mv.visitInsn(Opcodes.ICONST_0);
-            mv.visitLdcInsn(net.bytebuddy.jar.asm.Type.getType("Ljava/lang/Object;"));
-            mv.visitInsn(Opcodes.AASTORE);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Class",
-                "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", false);
-            mv.visitInsn(Opcodes.ACONST_NULL);
-            mv.visitInsn(Opcodes.ICONST_1);
-            mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
-            mv.visitInsn(Opcodes.DUP);
-            mv.visitInsn(Opcodes.ICONST_0);
-            mv.visitVarInsn(Opcodes.ALOAD, 1);
-            mv.visitInsn(Opcodes.AASTORE);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/reflect/Method",
-                "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", false);
-            mv.visitInsn(Opcodes.POP);
-            mv.visitLabel(hudTryEnd);
-            mv.visitJumpInsn(Opcodes.GOTO, afterHud);
-            mv.visitLabel(hudCatch);
-            mv.visitInsn(Opcodes.POP);
-            mv.visitLabel(afterHud);
+            emitHudModsCall(mv, "render");
         }
 
         net.bytebuddy.jar.asm.Label done = new net.bytebuddy.jar.asm.Label();
@@ -4247,8 +4994,8 @@ public class TrapGaintClientAgent {
         net.bytebuddy.jar.asm.Label afterScale = new net.bytebuddy.jar.asm.Label();
         mv.visitLabel(scaleTryStart);
 
-        if (mcVersionNum >= 12100) {
-            // 1.21+: poseStack = gge.pose() -> Matrix3x2fStack
+        if (mcVersionNum >= 12106) {
+            // 1.21.6+: poseStack = gge.pose() -> Matrix3x2fStack
             mv.visitVarInsn(Opcodes.ALOAD, 2);
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
                 mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "pose") : "pose",
@@ -4268,7 +5015,7 @@ public class TrapGaintClientAgent {
                 "(FF)Lorg/joml/Matrix3x2f;", false);
             mv.visitInsn(Opcodes.POP);
         } else if (mcVersionNum >= 12000) {
-            // 1.20-1.20.x: poseStack = gge.pose() -> PoseStack
+            // 1.20-1.21.5: poseStack = gge.pose() -> PoseStack
             mv.visitVarInsn(Opcodes.ALOAD, 2);
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
                 mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "pose") : "pose",
@@ -4833,14 +5580,14 @@ public class TrapGaintClientAgent {
         net.bytebuddy.jar.asm.Label skipPop = new net.bytebuddy.jar.asm.Label();
         mv.visitVarInsn(Opcodes.ILOAD, 9);
         mv.visitJumpInsn(Opcodes.IFEQ, skipPop);
-        if (mcVersionNum >= 12100) {
-            // 1.21+: Matrix3x2fStack.popMatrix()
+        if (mcVersionNum >= 12106) {
+            // 1.21.6+: Matrix3x2fStack.popMatrix()
             mv.visitVarInsn(Opcodes.ALOAD, 8);
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "org/joml/Matrix3x2fStack", "popMatrix",
                 "()Lorg/joml/Matrix3x2fStack;", false);
             mv.visitInsn(Opcodes.POP);
         } else if (mcVersionNum >= 11600) {
-            // 1.16-1.20: PoseStack.popPose()
+            // 1.16-1.21.5: PoseStack.popPose()
             mv.visitVarInsn(Opcodes.ALOAD, 8);
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("com/mojang/blaze3d/vertex/PoseStack"),
                 mm("com/mojang/blaze3d/vertex/PoseStack", "popPose"), "()V", false);
@@ -5107,6 +5854,31 @@ public class TrapGaintClientAgent {
      * VanillaPackResources hook (tryStreamOverride).
      */
     static String resolveResourceOverride(String path) {
+        return resolveResourceOverride(path, false);
+    }
+
+    /**
+     * nametagOnly stops the answer at the nametag glyph resources. The
+     * VanillaPackResources hook sets it on 1.14/1.15, where the pack class is
+     * recognised by a marker string instead of by name: the logo and font
+     * replacements are cut for the 1.16+ texture layouts, so serving them off a
+     * structural match would repaint those screens wrong. The glyph texture is
+     * self-describing (its own font provider states its size), so it is safe on
+     * any version that can read a bitmap provider at all.
+     */
+    static String resolveResourceOverride(String path, boolean nametagOnly) {
+        if (path == null) return null;
+        // A .mcmeta sibling is a separate resource the game parses as JSON, so an
+        // image would fail the very texture it describes. Only the resource itself
+        // is ours to answer for; vanilla keeps its own metadata.
+        if (path.endsWith(".mcmeta")) return null;
+        if ("true".equals(System.getProperty("trapgaint.nametag.internal"))) {
+            if (path.contains("font/default.json")) return "trapgaint_nametag_default.json";
+            if (path.contains("textures/font/trapgaint_nametag.png")) {
+                return "trapgaint_nametag.png";
+            }
+        }
+        if (nametagOnly) return null;
         if (path.contains("textures/font/")) {
             if (path.contains("ascii.png")) return "font-ascii.png";
             if (path.contains("accented.png")) return "font-accented.png";
@@ -5246,8 +6018,17 @@ public class TrapGaintClientAgent {
      * InputStream (no Resource wrapper, no Optional). Returns null for no override.
      */
     public static java.io.InputStream tryStreamOverride(String path) {
+        return streamOverride(path, false);
+    }
+
+    /** tryStreamOverride limited to the nametag glyph, for the 1.14/1.15 structural match. */
+    public static java.io.InputStream tryNametagStreamOverride(String path) {
+        return streamOverride(path, true);
+    }
+
+    private static java.io.InputStream streamOverride(String path, boolean nametagOnly) {
         try {
-            java.io.File file = resolveOverrideFile(path);
+            java.io.File file = resolveOverrideFile(path, nametagOnly);
             if (file == null) return null;
             debugLog("[TrapGaint] Resource stream override: " + path + " -> " + file);
             return new java.io.FileInputStream(file);
@@ -5259,10 +6040,14 @@ public class TrapGaintClientAgent {
 
     /** Resolves a resource path to the override File under trapgaint.icons.dir, or null. */
     static java.io.File resolveOverrideFile(String path) {
+        return resolveOverrideFile(path, false);
+    }
+
+    static java.io.File resolveOverrideFile(String path, boolean nametagOnly) {
         if (path == null) return null;
         String iconsDir = System.getProperty("trapgaint.icons.dir");
         if (iconsDir == null) return null;
-        String overrideFile = resolveResourceOverride(path);
+        String overrideFile = resolveResourceOverride(path, nametagOnly);
         if (overrideFile == null) return null;
         java.io.File file = new java.io.File(iconsDir, overrideFile);
         if (!file.exists()) {
@@ -5270,6 +6055,115 @@ public class TrapGaintClientAgent {
             return null;
         }
         return file;
+    }
+
+    /**
+     * Answers the vanilla pack's existence query (hasResource, 1.14-1.19.2), which
+     * that era's resource manager consults before it ever calls getResource. Only
+     * paths a staged override file actually backs are claimed, so everything else
+     * still falls through to the pack's own answer -- and a claimed path is one the
+     * getResource hook above can serve. The nametag glyph texture, which exists in
+     * no vanilla jar, reaches the font loader only through this.
+     */
+    public static boolean hasStreamOverride(String path) {
+        return existenceOverride(path, false);
+    }
+
+    /** hasStreamOverride limited to the nametag glyph, for the 1.14/1.15 structural match. */
+    public static boolean hasNametagOverride(String path) {
+        return existenceOverride(path, true);
+    }
+
+    private static boolean existenceOverride(String path, boolean nametagOnly) {
+        try {
+            return resolveOverrideFile(path, nametagOnly) != null;
+        } catch (Throwable t) {
+            debugLog("[TrapGaint] hasStreamOverride failed: " + t);
+            return false;
+        }
+    }
+
+    /** Wraps VanillaPackResources' listing callback so its existing default font
+     *  entry points at the merged internal nametag definition. */
+    public static Object wrapResourceOutput(final Object output, String ifaceInternal) {
+        try {
+            if (output == null || !"true".equals(System.getProperty("trapgaint.nametag.internal"))) {
+                return output;
+            }
+            final Class<?> iface = Class.forName(ifaceInternal.replace('/', '.'), true,
+                Thread.currentThread().getContextClassLoader());
+            return java.lang.reflect.Proxy.newProxyInstance(iface.getClassLoader(),
+                new Class[]{iface}, new java.lang.reflect.InvocationHandler() {
+                    @Override
+                    public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args)
+                            throws Throwable {
+                        if (method.getName().equals("toString") && (args == null || args.length == 0)) {
+                            return "trapgaint-resource-output";
+                        }
+                        if (method.getName().equals("hashCode") && (args == null || args.length == 0)) {
+                            return System.identityHashCode(proxy);
+                        }
+                        if (method.getName().equals("equals") && args != null && args.length == 1) {
+                            return proxy == args[0];
+                        }
+                        if (args != null && args.length == 2 && args[0] != null && args[1] != null) {
+                            try {
+                                java.io.File override = resolveOverrideFile(args[0].toString());
+                                if (override != null && args[0].toString().contains("font/default.json")) {
+                                    // ResourceOutput is a generic BiConsumer on current releases,
+                                    // so reflection reports Object here. The live lambda still
+                                    // implements the real IoSupplier interface; recover that type.
+                                    Class<?> supplierType = null;
+                                    for (Class<?> candidate : args[1].getClass().getInterfaces()) {
+                                        if (!candidate.isInterface()) continue;
+                                        for (java.lang.reflect.Method candidateMethod : candidate.getMethods()) {
+                                            if (candidateMethod.getName().equals("get")
+                                                    && candidateMethod.getParameterTypes().length == 0) {
+                                                supplierType = candidate;
+                                                break;
+                                            }
+                                        }
+                                        if (supplierType != null) break;
+                                    }
+                                    if (supplierType != null) {
+                                        final java.io.File file = override;
+                                        args[1] = java.lang.reflect.Proxy.newProxyInstance(
+                                            supplierType.getClassLoader(), new Class[]{supplierType},
+                                            new java.lang.reflect.InvocationHandler() {
+                                                @Override public Object invoke(Object p, java.lang.reflect.Method m,
+                                                        Object[] a) throws Throwable {
+                                                    if (m.getName().equals("get")) {
+                                                        return new java.io.FileInputStream(file);
+                                                    }
+                                                    if (m.getName().equals("toString")) {
+                                                        return "trapgaint-font-supplier";
+                                                    }
+                                                    if (m.getName().equals("hashCode")) {
+                                                        return System.identityHashCode(p);
+                                                    }
+                                                    if (m.getName().equals("equals")) {
+                                                        return p == (a == null ? null : a[0]);
+                                                    }
+                                                    return null;
+                                                }
+                                            });
+                                        debugLog("[TrapGaintNametag] internal default font listed from " + file);
+                                    } else {
+                                        debugLog("[TrapGaintNametag] IoSupplier interface unavailable; using vanilla font");
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                debugLog("[TrapGaintNametag] font listing override skipped: " + t);
+                            }
+                        }
+                        method.setAccessible(true);
+                        return method.invoke(output, args);
+                    }
+                });
+        } catch (Throwable t) {
+            debugLog("[TrapGaintNametag] resource-output bridge failed: " + t);
+            return output;
+        }
     }
 
     /**
