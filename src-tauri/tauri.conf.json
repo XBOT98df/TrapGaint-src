@@ -46,7 +46,7 @@
       "endpoints": [
         "https://github.com/XBOT98df/TrapGaint/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJCOTM0QkE2MzUxOUMwODkKUldTSndCazFwa3VUdTNFS0FWaDViQ1VFTkpBTGVYZ202d2ZvMDhXbUJVekx2cHBoUU4vZXdWQVMK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYwM0JFMUFDM0VEMTE0RTIKUldUaUZORStyT0U3OE5jOGdZdW5kYkIrcWxvWFpmeFRkVWtNTFRvakg5STkxdGZoM1dYRk1GM2wK",
       "windows": {
         "installMode": "passive"
       }
