@@ -9502,16 +9502,31 @@ export default function Launcher() {
                           }, 2000);
                           
                           setSelectedCapeIndex(cape.index);
-                          // Auto-apply cape immediately
-                          if (activeAccount?.username) {
-                            try {
-                              const { invoke } = await import('@tauri-apps/api/core');
-                              await invoke('set_selected_cape', {
-                                capeIndex: cape.index
-                              });
-                            } catch (error) {
-                              console.error('Failed to apply cape:', error);
-                            }
+                          // Auto-apply cape immediately. Saving the selection only
+                          // writes selected_cape.json, so no account is required.
+                          try {
+                            const { invoke } = await import('@tauri-apps/api/core');
+                            await invoke('set_selected_cape', {
+                              capeIndex: cape.index
+                            });
+                            dynamicIsland.addState({
+                              type: 'notification',
+                              title: `${cape.name} cape applied!`,
+                              subtitle: 'Restart game to see changes',
+                              icon: <Check className="w-4 h-4" />,
+                              color: 'success',
+                              duration: 5000,
+                            });
+                          } catch (error) {
+                            console.error('Failed to apply cape:', error);
+                            dynamicIsland.addState({
+                              type: 'notification',
+                              title: 'Cape not applied',
+                              subtitle: String(error),
+                              icon: <X className="w-4 h-4" />,
+                              color: 'error',
+                              duration: 5000,
+                            });
                           }
                         }}
                         className={`bg-zinc-900 rounded-lg p-4 cursor-pointer transition-all hover:bg-zinc-800 relative ${
