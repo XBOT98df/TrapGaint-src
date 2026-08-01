@@ -40,3 +40,6 @@ options.txt
 resourcepacks/
 agent_build/options.txt
 agent_build/resourcepacks/
+
+# Local Claude Code tooling config
+.claude/

@@ -13,7 +13,12 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
+
+# Source lives in this (private) repo; releases are published to the public
+# repo below so shipped clients keep hitting the same updater URL.
+env:
+  RELEASES_REPO: XBOT98df/TrapGaint
 
 jobs:
   create-release:
@@ -23,7 +28,7 @@ jobs:
       version: ${{ steps.get-version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Get version
         id: get-version
         run: |
@@ -36,7 +41,7 @@ jobs:
             VERSION=$(node -p "require('./package.json').version")
             echo "version=$VERSION" >> $GITHUB_OUTPUT
           fi
-      
+
       - name: Create latest.json
         run: |
           cat > latest.json << EOF
@@ -47,26 +52,28 @@ jobs:
           }
           EOF
           cat latest.json
-      
+
       - name: Delete existing release if exists
         continue-on-error: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
-          gh release delete v${{ steps.get-version.outputs.version }} -y || true
-          git push origin :refs/tags/v${{ steps.get-version.outputs.version }} || true
-      
+          gh release delete "v${{ steps.get-version.outputs.version }}" \
+            --repo "$RELEASES_REPO" --cleanup-tag -y || true
+
       - name: Create Release
         id: create-release
         uses: actions/github-script@v7
         with:
+          github-token: ${{ secrets.RELEASES_TOKEN }}
           script: |
             const fs = require('fs');
             const latestJson = fs.readFileSync('latest.json', 'utf8');
-            
+            const [owner, repo] = process.env.RELEASES_REPO.split('/');
+
             const { data } = await github.rest.repos.createRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              owner,
+              repo,
               tag_name: `v${{ steps.get-version.outputs.version }}`,
               name: `Dragon Client v${{ steps.get-version.outputs.version }}`,
               body: `## Dragon Client v${{ steps.get-version.outputs.version }}\n\n### Downloads\n\n**Windows:** Download the \`.msi\` installer from this release.\n\n> ⚠️ If SmartScreen appears, use **More info → Run anyway**.\n> Reputation improves over time and with code-signing certificates.\n\n**macOS:** Download the \`.pkg\` installer and run it. If macOS blocks the app, run:\n\`\`\`bash\nxattr -cr /Applications/Dragon\\ Client.app\n\`\`\`\n\n### Verify Integrity\n\nA \`SHA256SUMS.txt\` file is uploaded with every release.\nCompare your downloaded file hash before running it.\n\n### Auto-Update\n\nThe app will automatically check for updates and notify you when a new version is available.\n\n### Latest Version Info\n\n\`\`\`json\n${latestJson}\n\`\`\``,
@@ -74,17 +81,19 @@ jobs:
               prerelease: false
             })
             return data.id
-      
+
       - name: Upload latest.json to release
         uses: actions/github-script@v7
         with:
+          github-token: ${{ secrets.RELEASES_TOKEN }}
           script: |
             const fs = require('fs');
             const latestJson = fs.readFileSync('latest.json');
-            
+            const [owner, repo] = process.env.RELEASES_REPO.split('/');
+
             await github.rest.repos.uploadReleaseAsset({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              owner,
+              repo,
               release_id: ${{ steps.create-release.outputs.result }},
               name: 'latest.json',
               data: latestJson
@@ -132,22 +141,20 @@ jobs:
           rustup target add ${{ matrix.target }}
 
       - name: Install npm dependencies
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm install
 
+      # Build only. tauri-action can only upload to a release in the repo it
+      # runs from, so the bundles are pushed to the public repo by hand below.
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           CI: true
         with:
-          releaseId: ${{ needs.create-release.outputs.release_id }}
           args: --target ${{ matrix.target }}
           includeUpdaterJson: false
-      
+
       - name: Remove quarantine from macOS app
         if: matrix.platform == 'macos-latest'
         run: |
@@ -155,11 +162,42 @@ jobs:
           find src-tauri/target/${{ matrix.target }}/release/bundle/macos -name "*.app" -exec xattr -cr {} \; || true
           echo "Quarantine attributes removed"
         continue-on-error: true
-      
+
+      - name: Upload bundles to public release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.create-release.outputs.version }}"
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+
+          if [ ! -d "$BUNDLE_DIR" ]; then
+            echo "No bundle directory at $BUNDLE_DIR"
+            exit 1
+          fi
+
+          uploaded=0
+          while IFS= read -r -d '' file; do
+            echo "Uploading $(basename "$file")"
+            gh release upload "v${VERSION}" "$file" --repo "$RELEASES_REPO" --clobber
+            uploaded=$((uploaded + 1))
+          done < <(find "$BUNDLE_DIR" -type f \
+            \( -name '*.msi' -o -name '*.msi.sig' \
+            -o -name '*.exe' -o -name '*.exe.sig' \
+            -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \
+            -o -name '*.dmg' \) -print0)
+
+          if [ "$uploaded" -eq 0 ]; then
+            echo "No installer bundles found under $BUNDLE_DIR"
+            exit 1
+          fi
+          echo "Uploaded $uploaded artifact(s)"
+
       - name: Create macOS .pkg installer
         if: matrix.platform == 'macos-latest'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           APP_PATH=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -name "*.app" -maxdepth 1 | head -1)
           if [ -z "$APP_PATH" ]; then
@@ -169,41 +207,41 @@ jobs:
           APP_NAME=$(basename "$APP_PATH" .app)
           ARCH="${{ matrix.target == 'aarch64-apple-darwin' && 'aarch64' || 'x64' }}"
           PKG_NAME="${APP_NAME}_${ARCH}.pkg"
-          
+
           echo "Creating .pkg from: $APP_PATH"
           echo "Output: $PKG_NAME"
-          
+
           # Create .pkg installer using productbuild
           xcrun productbuild \
             --component "$APP_PATH" /Applications \
             "$PKG_NAME"
-          
+
           echo "Created $PKG_NAME ($(du -h "$PKG_NAME" | cut -f1))"
-          
+
           # Upload .pkg to release
           VERSION="${{ needs.create-release.outputs.version }}"
-          gh release upload "v${VERSION}" "$PKG_NAME" --clobber
+          gh release upload "v${VERSION}" "$PKG_NAME" --repo "$RELEASES_REPO" --clobber
           echo "Uploaded $PKG_NAME to release v${VERSION}"
-      
+
   publish-release:
     needs: [create-release, build-tauri]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Create updater JSON files
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           VERSION="${{ needs.create-release.outputs.version }}"
-          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/v${VERSION}"
-          
-          # Download signature files from release
-          gh release download "v${VERSION}" --pattern "*.sig" || echo "No signature files yet"
-          
+          RELEASE_URL="https://github.com/${RELEASES_REPO}/releases/download/v${VERSION}"
+
+          # Download signature files from the public release
+          gh release download "v${VERSION}" --repo "$RELEASES_REPO" --pattern "*.sig" || echo "No signature files yet"
+
           # Create platform-specific updater JSONs and aggregate them into latest.json
           PLATFORMS_JSON=""
-          
+
           for platform in darwin-x86_64 darwin-aarch64 windows-x86_64; do
             case $platform in
               darwin-x86_64) file="TrapGaint_x64.app.tar.gz" ;;
@@ -217,9 +255,9 @@ jobs:
               echo "No updater asset found for ${platform}; skipping"
               continue
             fi
-            
+
             sig_file="${file}.sig"
-            
+
             if [ -f "$sig_file" ]; then
               signature=$(cat "$sig_file")
               # Add comma if not the first entry
@@ -227,42 +265,42 @@ jobs:
                 PLATFORMS_JSON="${PLATFORMS_JSON},"
               fi
               PLATFORMS_JSON="${PLATFORMS_JSON}\"${platform}\": {\"signature\": \"${signature}\", \"url\": \"${RELEASE_URL}/${file}\"}"
-              
+
               # Still generate individual files just in case
               printf '{\n  "version": "%s",\n  "notes": "TrapGaint v%s",\n  "pub_date": "%s",\n  "platforms": {\n    "%s": {\n      "signature": "%s",\n      "url": "%s"\n    }\n  }\n}\n' \
                 "${VERSION}" "${VERSION}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${platform}" "${signature}" "${RELEASE_URL}/${file}" > "${platform}.json"
             fi
           done
-          
+
           # Generate the final comprehensive latest.json
           printf '{\n  "version": "%s",\n  "notes": "TrapGaint v%s",\n  "pub_date": "%s",\n  "platforms": {%s}\n}\n' \
             "${VERSION}" "${VERSION}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${PLATFORMS_JSON}" > latest.json
-          
+
           # Upload updater JSONs to release
           for json in *.json latest.json; do
             if [ -f "$json" ]; then
-              gh release upload "v${VERSION}" "$json" --repo ${{ github.repository }} --clobber
+              gh release upload "v${VERSION}" "$json" --repo "$RELEASES_REPO" --clobber
               echo "Uploaded $json"
             fi
           done
-      
+
       - name: Verify latest.json in release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           echo "Checking release assets..."
-          gh release view v${{ needs.create-release.outputs.version }} --json assets
+          gh release view "v${{ needs.create-release.outputs.version }}" --repo "$RELEASES_REPO" --json assets
 
       - name: Generate and upload SHA256 checksums
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           VERSION="${{ needs.create-release.outputs.version }}"
           WORKDIR="$(mktemp -d)"
           trap 'rm -rf "$WORKDIR"' EXIT
 
           echo "Downloading release assets for checksum generation..."
-          gh release download "v${VERSION}" --dir "$WORKDIR" --clobber
+          gh release download "v${VERSION}" --repo "$RELEASES_REPO" --dir "$WORKDIR" --clobber
 
           cd "$WORKDIR"
           # Keep checksums focused on downloadable binaries/archives.
@@ -271,15 +309,13 @@ jobs:
           if ls -1 >/dev/null 2>&1; then
             sha256sum * | sort > SHA256SUMS.txt
             cat SHA256SUMS.txt
-            gh release upload "v${VERSION}" "SHA256SUMS.txt" --repo ${{ github.repository }} --clobber
+            gh release upload "v${VERSION}" "SHA256SUMS.txt" --repo "$RELEASES_REPO" --clobber
             echo "Uploaded SHA256SUMS.txt"
           else
             echo "No release files found for checksum generation after filtering."
           fi
-          
+
       - name: Mark release as published
-        uses: actions/github-script@v7
-        with:
-          script: |
-            console.log('Release v${{ needs.create-release.outputs.version }} published successfully!')
-            console.log('Auto-update will now detect this version.')
+        run: |
+          echo 'Release v${{ needs.create-release.outputs.version }} published to '"$RELEASES_REPO"
+          echo 'Auto-update will now detect this version.'
