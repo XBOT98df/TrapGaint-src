@@ -29,9 +29,23 @@ struct AppState {
     server_manager: Arc<Mutex<ServerManager>>,
 }
 
-#[cfg(target_os = "macos")]
+/// Size the main window to fit the display it opened on.
+///
+/// The proportions here are the ones tuned to look right on a large display and
+/// are deliberately unchanged. What was missing is an upper bound: the previous
+/// version clamped the result to a *minimum* of 1320x720 and only ran on macOS,
+/// so on a 1366x768 or 1280x800 panel it forced a window bigger than the screen
+/// and the app appeared to have gone fullscreen. Windows and Linux got no sizing
+/// pass at all and inherited the fixed size from tauri.conf.json.
 fn apply_platform_main_window_frame(window: &tauri::WebviewWindow) {
-    use tauri::LogicalSize;
+    use tauri::{LogicalPosition, LogicalSize};
+
+    /// Upper bound on how large the window grows on a big display.
+    const MAX_WIDTH: f64 = 1720.0;
+    const MAX_HEIGHT: f64 = 860.0;
+    /// Mirrors minWidth/minHeight in tauri.conf.json.
+    const MIN_WIDTH: f64 = 900.0;
+    const MIN_HEIGHT: f64 = 560.0;
 
     let monitor = window
         .current_monitor()
@@ -44,21 +58,53 @@ fn apply_platform_main_window_frame(window: &tauri::WebviewWindow) {
     };
 
     let scale_factor = monitor.scale_factor();
+    if scale_factor <= 0.0 {
+        return;
+    }
+
     let monitor_size = monitor.size();
     let monitor_width = monitor_size.width as f64 / scale_factor;
     let monitor_height = monitor_size.height as f64 / scale_factor;
 
-    // Keep a little more desktop visible so the window feels like a native
-    // Mac app instead of sitting too tall edge-to-edge.
-    let target_width = (monitor_width * 0.965).clamp(1320.0, 1720.0);
-    let target_height = (monitor_height * 0.8).clamp(720.0, 860.0);
+    // work_area excludes the macOS menu bar and Dock and the Windows taskbar, so
+    // the window never ends up tucked underneath them.
+    let work_area = monitor.work_area();
+    let available_width = work_area.size.width as f64 / scale_factor;
+    let available_height = work_area.size.height as f64 / scale_factor;
+
+    if available_width <= 0.0 || available_height <= 0.0 {
+        return;
+    }
+
+    // Preferred shape: a window that leaves a little desktop visible rather than
+    // sitting edge-to-edge.
+    let mut target_width = (monitor_width * 0.965).min(MAX_WIDTH);
+    let mut target_height = (monitor_height * 0.8).min(MAX_HEIGHT);
+
+    // Never ask for more than the display actually offers.
+    target_width = target_width.min(available_width);
+    target_height = target_height.min(available_height);
+
+    // Honour the minimum size, except on a display too small to hold it: there,
+    // filling the work area is the closest fit available.
+    target_width = target_width.max(MIN_WIDTH.min(available_width));
+    target_height = target_height.max(MIN_HEIGHT.min(available_height));
+
+    // Hand the usable desktop size to the launch path so the game window gets
+    // sized against the same display.
+    minecraft::set_desktop_work_area(available_width, available_height);
 
     let _ = window.set_size(LogicalSize::new(target_width, target_height));
-    let _ = window.center();
-}
 
-#[cfg(not(target_os = "macos"))]
-fn apply_platform_main_window_frame(_window: &tauri::WebviewWindow) {}
+    // Centre within the work area rather than the raw monitor rect, which keeps
+    // the window clear of the taskbar and correct on multi-monitor setups.
+    let origin_x = work_area.position.x as f64 / scale_factor;
+    let origin_y = work_area.position.y as f64 / scale_factor;
+    let _ = window.set_position(LogicalPosition::new(
+        origin_x + (available_width - target_width) / 2.0,
+        origin_y + (available_height - target_height) / 2.0,
+    ));
+}
 
 fn looks_like_modded_version(version_id: &str) -> bool {
     let lower = version_id.to_ascii_lowercase();
@@ -5085,7 +5131,9 @@ async fn finish_startup_splash(app: tauri::AppHandle) -> Result<(), String> {
         main_window
             .show()
             .map_err(|e| format!("Failed to show main window: {}", e))?;
-        let _ = main_window.center();
+        // No center() here: apply_platform_main_window_frame already positioned
+        // the window inside the work area, and center() would undo that by
+        // measuring against the full monitor rect.
         let _ = main_window.set_focus();
     }
 
@@ -6351,7 +6399,6 @@ fn main() {
                 if let Some(main_window) = splash_fallback_handle.get_webview_window("main") {
                     apply_platform_main_window_frame(&main_window);
                     let _ = main_window.show();
-                    let _ = main_window.center();
                     let _ = main_window.set_focus();
                 }
             });

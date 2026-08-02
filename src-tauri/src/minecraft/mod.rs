@@ -45,6 +45,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,11 +99,50 @@ static JAVA_COMPAT_CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new
 static JAVA_ARCH_CACHE: OnceLock<Mutex<HashMap<String, JavaArchitecture>>> = OnceLock::new();
 const DEFAULT_GAME_WINDOW_WIDTH: u32 = 1700;
 const DEFAULT_GAME_WINDOW_HEIGHT: u32 = 900;
+/// Minecraft refuses to go below this; keep it as the floor when scaling down.
+const MIN_GAME_WINDOW_WIDTH: u32 = 854;
+const MIN_GAME_WINDOW_HEIGHT: u32 = 480;
+/// Usable desktop size in logical pixels, published by the Tauri layer once the
+/// main window knows which display it is on. Zero means "not measured yet".
+static DESKTOP_WORK_AREA_WIDTH: AtomicU32 = AtomicU32::new(0);
+static DESKTOP_WORK_AREA_HEIGHT: AtomicU32 = AtomicU32::new(0);
 const CLIENT_AGENT_PREMAIN: &str = "org.trapgaint.client.agent.ClientAgentLoader";
 const CURSOR_AGENT_PREMAIN: &str = "org.lwjgl.dragon.cursor.CursorAgentLoader";
 const NAMETAG_AGENT_PREMAIN: &str = "org.trapgaint.nametag.NametagAgentLoader";
 const PANORAMA_AGENT_PREMAIN: &str = "org.lwjgl.dragon.panorama.AgentLoader";
 const SKINS_AGENT_PREMAIN: &str = "com.dragonclient.agent.DragonSkinsAgent";
+
+/// Record the usable desktop size so the game window can be sized against the
+/// display the launcher is actually running on.
+pub fn set_desktop_work_area(width: f64, height: f64) {
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    DESKTOP_WORK_AREA_WIDTH.store(width.round() as u32, AtomicOrdering::Relaxed);
+    DESKTOP_WORK_AREA_HEIGHT.store(height.round() as u32, AtomicOrdering::Relaxed);
+}
+
+/// Pick the game window size for this display. Falls back to the preferred size
+/// when the desktop has not been measured, which keeps behaviour unchanged for
+/// anything that launches before the main window is ready.
+fn game_window_size() -> (u32, u32) {
+    let available_width = DESKTOP_WORK_AREA_WIDTH.load(AtomicOrdering::Relaxed);
+    let available_height = DESKTOP_WORK_AREA_HEIGHT.load(AtomicOrdering::Relaxed);
+
+    if available_width == 0 || available_height == 0 {
+        return (DEFAULT_GAME_WINDOW_WIDTH, DEFAULT_GAME_WINDOW_HEIGHT);
+    }
+
+    // Sit a little inside the work area so the title bar and edges stay grabbable.
+    let width = ((available_width as f64 * 0.9).round() as u32)
+        .min(DEFAULT_GAME_WINDOW_WIDTH)
+        .max(MIN_GAME_WINDOW_WIDTH.min(available_width));
+    let height = ((available_height as f64 * 0.9).round() as u32)
+        .min(DEFAULT_GAME_WINDOW_HEIGHT)
+        .max(MIN_GAME_WINDOW_HEIGHT.min(available_height));
+
+    (width, height)
+}
 
 fn client_agent_needs_game_classpath(
     is_client_loader: bool,
@@ -8844,12 +8884,9 @@ impl MinecraftLauncher {
         }
 
         Self::upsert_game_arg(&mut args, "--versionType", launch_version_type.clone());
-        Self::upsert_game_arg(&mut args, "--width", DEFAULT_GAME_WINDOW_WIDTH.to_string());
-        Self::upsert_game_arg(
-            &mut args,
-            "--height",
-            DEFAULT_GAME_WINDOW_HEIGHT.to_string(),
-        );
+        let (game_window_width, game_window_height) = game_window_size();
+        Self::upsert_game_arg(&mut args, "--width", game_window_width.to_string());
+        Self::upsert_game_arg(&mut args, "--height", game_window_height.to_string());
 
         log_callback(format!("[INFO] Launching {}...", launch_display_name));
         println!("Launching {} with Java: {}", launch_display_name, java_path);
