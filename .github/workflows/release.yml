@@ -179,8 +179,22 @@ jobs:
 
           uploaded=0
           while IFS= read -r -d '' file; do
-            echo "Uploading $(basename "$file")"
-            gh release upload "v${VERSION}" "$file" --repo "$RELEASES_REPO" --clobber
+            filename=$(basename "$file")
+            
+            # Prevent macOS bundles from overwriting each other by appending architecture
+            if [[ "$filename" == *.app.tar.gz* ]]; then
+              arch="${{ matrix.target == 'aarch64-apple-darwin' && 'aarch64' || 'x64' }}"
+              new_filename="${filename/.app.tar.gz/_${arch}.app.tar.gz}"
+              
+              echo "Uploading $filename as $new_filename"
+              tmp_file="/tmp/$new_filename"
+              cp "$file" "$tmp_file"
+              gh release upload "v${VERSION}" "$tmp_file" --repo "$RELEASES_REPO" --clobber
+            else
+              echo "Uploading $filename"
+              gh release upload "v${VERSION}" "$file" --repo "$RELEASES_REPO" --clobber
+            fi
+            
             uploaded=$((uploaded + 1))
           done < <(find "$BUNDLE_DIR" -type f \
             \( -name '*.msi' -o -name '*.msi.sig' \
