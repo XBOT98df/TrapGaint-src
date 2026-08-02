@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, useCallback, type WheelEvent as ReactWheelEvent } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback, type CSSProperties, type WheelEvent as ReactWheelEvent } from "react";
 import ReactMarkdown from 'react-markdown';
 import { ShiningText } from "@/components/ui/shining-text";
 import { initializeCredits, getCredits, hasEnoughCreditsForTokens, fetchCreditsFromSupabase, deductCreditsFromTokens, calculateCreditsFromTokens } from "@/lib/chatCredits";
@@ -804,13 +804,45 @@ const LOADERS = {
   modpacks: { name: "Modpacks", logo: vanillaLogo, color: "cyan" },
 };
 
+// Heroic Games Launcher XboxHeroBanner image punch:
+// contrast(1.08) saturate(1.15) brightness(1.04) — makes loader banners pop
+// without looking over-processed. Hover uses a slightly stronger variant.
+const HEROIC_BANNER_FILTER = "contrast(1.08) saturate(1.15) brightness(1.04)";
+
+/** Loader home banner filter: Heroic punch + optional loader hue. */
+const getLoaderBannerFilter = (loader?: string | null) => {
+  const normalized = (loader || "vanilla").toLowerCase();
+  // Keep existing hue tints for themed loaders, but always add Heroic contrast/brightness.
+  switch (normalized) {
+    case "misc":
+    case "vanilla":
+    case "quilt":
+    case "client":
+      return `hue-rotate(320deg) contrast(1.08) saturate(1.2) brightness(1.04)`;
+    case "forge":
+      // No hue — keep natural banner colors (Heroic punch only)
+      return `contrast(1.08) saturate(1.1) brightness(1.04)`;
+    case "fabric":
+      return `contrast(1.08) saturate(1.15) brightness(1.04)`;
+    case "dragon":
+      return `hue-rotate(108deg) contrast(1.08) saturate(1.12) brightness(1.04)`;
+    case "lapetus":
+    case "modpacks":
+      return `hue-rotate(182deg) contrast(1.08) saturate(1.1) brightness(1.04)`;
+    case "bedrock":
+      return `hue-rotate(112deg) contrast(1.08) saturate(1.08) brightness(1.04)`;
+    default:
+      return HEROIC_BANNER_FILTER;
+  }
+};
+
 const getModManagerTheme = (loader?: string | null) => {
   const normalized = (loader || "vanilla").toLowerCase();
 
   switch (normalized) {
     case "forge":
       return {
-        backgroundFilter: "hue-rotate(130deg) saturate(0.95)",
+        backgroundFilter: "contrast(1.08) saturate(1.1) brightness(1.04)",
         accent: "#fb923c",
         accentHover: "#f97316",
         accentSoft: "rgba(251, 146, 60, 0.16)",
@@ -825,7 +857,7 @@ const getModManagerTheme = (loader?: string | null) => {
       };
     case "fabric":
       return {
-        backgroundFilter: "hue-rotate(145deg) saturate(1.0)",
+        backgroundFilter: "contrast(1.08) saturate(1.15) brightness(1.04)",
         accent: "#fbbf24",
         accentHover: "#f59e0b",
         accentSoft: "rgba(251, 191, 36, 0.16)",
@@ -840,7 +872,7 @@ const getModManagerTheme = (loader?: string | null) => {
       };
     case "quilt":
       return {
-        backgroundFilter: "hue-rotate(30deg) saturate(0.96)",
+        backgroundFilter: "hue-rotate(30deg) contrast(1.08) saturate(1.12) brightness(1.04)",
         accent: "#c084fc",
         accentHover: "#a855f7",
         accentSoft: "rgba(192, 132, 252, 0.16)",
@@ -855,7 +887,7 @@ const getModManagerTheme = (loader?: string | null) => {
       };
     case "client":
       return {
-        backgroundFilter: "hue-rotate(80deg) saturate(1.3) brightness(0.95)",
+        backgroundFilter: "hue-rotate(80deg) contrast(1.08) saturate(1.25) brightness(1.02)",
         accent: "#e879a8",
         accentHover: "#db2777",
         accentSoft: "rgba(219, 39, 119, 0.16)",
@@ -870,7 +902,7 @@ const getModManagerTheme = (loader?: string | null) => {
       };
     case "dragon":
       return {
-        backgroundFilter: "hue-rotate(108deg) saturate(0.94)",
+        backgroundFilter: "hue-rotate(108deg) contrast(1.08) saturate(1.12) brightness(1.04)",
         accent: "#60a5fa",
         accentHover: "#3b82f6",
         accentSoft: "rgba(96, 165, 250, 0.16)",
@@ -885,7 +917,7 @@ const getModManagerTheme = (loader?: string | null) => {
       };
     case "misc":
       return {
-        backgroundFilter: "hue-rotate(130deg) saturate(1.02)",
+        backgroundFilter: "hue-rotate(130deg) contrast(1.08) saturate(1.15) brightness(1.04)",
         accent: "#f472b6",
         accentHover: "#ec4899",
         accentSoft: "rgba(244, 114, 182, 0.16)",
@@ -901,7 +933,7 @@ const getModManagerTheme = (loader?: string | null) => {
     case "lapetus":
     case "modpacks":
       return {
-        backgroundFilter: "hue-rotate(182deg) saturate(0.92)",
+        backgroundFilter: "hue-rotate(182deg) contrast(1.08) saturate(1.1) brightness(1.04)",
         accent: "#22d3ee",
         accentHover: "#06b6d4",
         accentSoft: "rgba(34, 211, 238, 0.16)",
@@ -916,7 +948,7 @@ const getModManagerTheme = (loader?: string | null) => {
       };
     case "bedrock":
       return {
-        backgroundFilter: "hue-rotate(112deg) saturate(0.88)",
+        backgroundFilter: "hue-rotate(112deg) contrast(1.08) saturate(1.08) brightness(1.04)",
         accent: "#4ade80",
         accentHover: "#22c55e",
         accentSoft: "rgba(74, 222, 128, 0.16)",
@@ -932,7 +964,7 @@ const getModManagerTheme = (loader?: string | null) => {
     case "vanilla":
     default:
       return {
-        backgroundFilter: "hue-rotate(220deg) saturate(1.04)",
+        backgroundFilter: "hue-rotate(220deg) contrast(1.08) saturate(1.15) brightness(1.04)",
         accent: "#4ade80",
         accentHover: "#22c55e",
         accentSoft: "rgba(74, 222, 128, 0.16)",
@@ -996,6 +1028,8 @@ const CAPE_OPTIONS = [
   { index: 32, name: "Menace", image: "/capes/menace.gif" },
   { index: 33, name: "Moonlight Trail", image: "/capes/moonlight_trail.gif" },
   { index: 34, name: "New Years", image: "/capes/new_years.gif" },
+  { index: 35, name: "Cyan Cross", image: "/capes/SkinMC-Cape-160502.gif" },
+  { index: 36, name: "Julian Clark", image: "/capes/JulianClark.gif" },
 ] as const;
 
 const CAPE_INDEX_ALIASES: Record<number, number> = {
@@ -7215,7 +7249,7 @@ export default function Launcher() {
                   key={`wallpaper-${activeLoader}`}
                   initial={{ opacity: 0 }}
                   animate={{ 
-                    opacity: 0.85
+                    opacity: 0.92
                   }}
                   exit={{ opacity: 0 }}
                   transition={{ 
@@ -7225,16 +7259,18 @@ export default function Launcher() {
                   style={{
                     backgroundImage: `url(${currentWallpaper})`,
                     backgroundSize: 'cover',
+                    backgroundPosition: 'center center',
+                    // Heroic XboxHeroBanner punch: contrast + saturate + brightness
+                    // so loader banners look crisp instead of flat/muddy.
+                    WebkitFilter: getLoaderBannerFilter(activeLoader),
+                    filter: getLoaderBannerFilter(activeLoader),
+                    // Match Heroic image-rendering for sharper wallpaper edges
+                    imageRendering: '-webkit-optimize-contrast' as CSSProperties['imageRendering'],
                     clipPath: (isInstalling || isLaunching)
                       ? `inset(0 ${100 - (isInstalling ? installProgress : launchProgress)}% 0 0)` 
                       : 'inset(0 0 0 0)',
-                    transition: 'clip-path 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+                    transition: 'clip-path 0.3s cubic-bezier(0.4, 0, 0.2, 1), filter 0.3s ease',
                     zIndex: 2,
-                    filter: activeLoader === 'misc'
-                      ? 'hue-rotate(320deg) saturate(1.2)'
-                      : (activeLoader === 'vanilla' || activeLoader === 'quilt' || activeLoader === 'client')
-                        ? 'hue-rotate(320deg) saturate(1.2)'
-                        : 'none'
                   }}
                 >
                 </motion.div>
@@ -7953,23 +7989,17 @@ export default function Launcher() {
               exit={{ opacity: 0, x: -20 }}
               className="flex flex-col flex-1 min-h-0 overflow-hidden px-4 relative"
             >
-              {/* Background Image with Loader-based Hue */}
+              {/* Background Image with Heroic punch + loader hue */}
               <div
-                className="absolute inset-0 opacity-[0.85] pointer-events-none"
+                className="absolute inset-0 opacity-[0.88] pointer-events-none"
                 style={{
                   backgroundImage: 'url(/bg-chat-4k.png)',
                   backgroundRepeat: 'no-repeat',
                   backgroundSize: 'cover',
                   backgroundPosition: 'center',
-                  filter: activeLoader === 'vanilla' ? 'hue-rotate(220deg) saturate(1.04)' : // green
-                    activeLoader === 'forge' ? 'hue-rotate(130deg) saturate(0.9)' : // orange
-                    activeLoader === 'fabric' ? 'hue-rotate(145deg) saturate(1.0)' : // golden
-                    activeLoader === 'quilt' ? 'hue-rotate(30deg) saturate(1.0)' : // purple
-                    activeLoader === 'client' ? 'none' : // no hue
-                    activeLoader === 'dragon' ? 'hue-rotate(108deg) saturate(0.94)' : // green
-                    activeLoader === 'lapetus' ? 'hue-rotate(180deg) saturate(0.8)' : // cyan
-                    activeLoader === 'misc' ? 'hue-rotate(130deg) saturate(0.8)' :
-                    'hue-rotate(260deg) saturate(0.9)'
+                  WebkitFilter: getModManagerTheme(activeLoader).backgroundFilter,
+                  filter: getModManagerTheme(activeLoader).backgroundFilter,
+                  imageRendering: '-webkit-optimize-contrast' as CSSProperties['imageRendering'],
                 }}
               />
               
@@ -8981,7 +9011,7 @@ export default function Launcher() {
                           
                           {/* Inner card */}
                           <motion.div
-                            className="relative overflow-hidden rounded-[28px] bg-black shadow-[inset_0_2px_8px_rgba(0,0,0,0.8),0_0_0_1px_rgba(255,255,255,0.05)]"
+                            className="group/vcard relative overflow-hidden rounded-[28px] bg-black shadow-[inset_0_2px_8px_rgba(0,0,0,0.8),0_0_0_1px_rgba(255,255,255,0.05)]"
                             whileHover={{
                               scale: 1.02,
                               transition: { duration: 0.1 }
@@ -8999,10 +9029,25 @@ export default function Launcher() {
                                 src={category.image}
                                 alt={category.name}
                                 style={{
-                                  filter: hasInstalledVersion ? 'none' : 'grayscale(100%)',
-                                  transition: 'filter 0.5s ease'
+                                  // Heroic card punch on installed art; muted grayscale when not installed
+                                  filter: hasInstalledVersion
+                                    ? HEROIC_BANNER_FILTER
+                                    : 'grayscale(100%) contrast(1.05) brightness(0.92)',
+                                  transition: 'filter 0.35s ease, transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
+                                  imageRendering: '-webkit-optimize-contrast' as CSSProperties['imageRendering'],
                                 }}
-                                className="w-full h-full object-cover object-center hover:filter-none"
+                                className="w-full h-full object-cover object-center transition-[filter,transform] duration-300 group-hover/vcard:scale-[1.04]"
+                                onMouseEnter={(e) => {
+                                  if (hasInstalledVersion) {
+                                    e.currentTarget.style.filter =
+                                      'contrast(1.1) saturate(1.2) brightness(1.08)';
+                                  }
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.style.filter = hasInstalledVersion
+                                    ? HEROIC_BANNER_FILTER
+                                    : 'grayscale(100%) contrast(1.05) brightness(0.92)';
+                                }}
                               />
                               {hasInstalledVersion && installedCount > 0 && (
                                 <div className="absolute top-0 right-6 z-30">

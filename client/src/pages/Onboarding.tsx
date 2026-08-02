@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Loader2, ChevronRight, Play, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -123,6 +123,8 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
   const [authMode, setAuthMode] = useState<"select" | "online" | "offline" | "dragon">("select");
   const [showCreateOffline, setShowCreateOffline] = useState(false);
   const [offlineUsername, setOfflineUsername] = useState("");
+  const [isTyping, setIsTyping] = useState(false);
+  const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const [authError, setAuthError] = useState("");
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [existingAccounts, setExistingAccounts] = useState<AuthAccount[]>([]);
@@ -744,10 +746,28 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
       {/* Title */}
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className="mb-12">
         <h1 className="text-5xl md:text-6xl font-serif italic font-medium text-white leading-tight tracking-tight">
-          <span className="block">Start Your</span>
-          <span className="block pb-2 bg-gradient-to-b from-white to-white/60 bg-clip-text text-transparent">
-            Adventure
-          </span>
+          {authMode === "online" ? (
+            <>
+              <span className="block">Sell Your Soul</span>
+              <span className="block pb-2 bg-gradient-to-b from-white to-white/60 bg-clip-text text-transparent">
+                To Microsoft
+              </span>
+            </>
+          ) : authMode === "dragon" ? (
+            <>
+              <span className="block">Unleash Your</span>
+              <span className="block pb-2 bg-gradient-to-b from-white to-white/60 bg-clip-text text-transparent">
+                Inner Tryhard
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="block">Start Your</span>
+              <span className="block pb-2 bg-gradient-to-b from-white to-white/60 bg-clip-text text-transparent">
+                Adventure
+              </span>
+            </>
+          )}
         </h1>
       </motion.div>
 
@@ -755,7 +775,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
       {authMode === "select" && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.4 }} className="space-y-4">
           {/* TrapGaint Card - Token-based cracked accounts */}
-          <div className="relative rounded-3xl border border-zinc-800 p-2">
+          <div className="relative rounded-full border border-zinc-800 p-2">
             <GlowingEffect
               spread={40}
               glow={true}
@@ -766,7 +786,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
             />
             <button 
               onClick={() => setAuthMode("dragon")} 
-              className="relative w-full p-6 rounded-2xl transition-all duration-300 group text-left overflow-hidden hover:scale-[1.01] active:scale-[0.99] bg-black border border-zinc-800"
+              className="relative w-full p-6 rounded-full transition-all duration-300 group text-left overflow-hidden hover:scale-[1.01] active:scale-[0.99] bg-black border border-zinc-800"
             >
               <div className="relative flex items-center gap-4 z-10">
                 <img src={starImg} alt="TrapGaint" className="w-12 h-12 object-contain" />
@@ -780,7 +800,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
           </div>
 
           {/* Microsoft/Xbox Login Card */}
-          <div className="relative rounded-3xl border border-zinc-800 p-2">
+          <div className="relative rounded-full border border-zinc-800 p-2">
             <GlowingEffect
               spread={40}
               glow={true}
@@ -791,7 +811,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
             />
             <button 
               onClick={() => setAuthMode("online")} 
-              className="relative w-full p-6 rounded-2xl transition-all duration-300 group text-left overflow-hidden hover:scale-[1.01] active:scale-[0.99] bg-black border border-zinc-800"
+              className="relative w-full p-6 rounded-full transition-all duration-300 group text-left overflow-hidden hover:scale-[1.01] active:scale-[0.99] bg-black border border-zinc-800"
             >
               <div className="relative flex items-center gap-4 z-10">
                 <img src={vanillaLogo} alt="Minecraft" className="w-12 h-12 object-contain" />
@@ -860,15 +880,15 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
             <p className="text-zinc-400">A secure window will open for sign-in</p>
           </div>
           {!isAuthenticating ? (
-            <Button onClick={handleOnlineLogin} className="w-full h-14 bg-white hover:bg-zinc-200 text-black font-bold text-lg rounded-2xl transition-all hover:scale-[1.02] active:scale-[0.98]">
+            <Button onClick={handleOnlineLogin} className="w-3/4 mx-auto block h-14 bg-white hover:bg-zinc-200 text-black font-bold text-lg rounded-full transition-all hover:scale-[1.02] active:scale-[0.98]">
               Continue with Microsoft
             </Button>
           ) : (
             <div className="py-8">
-              <div className="relative w-14 h-14 mx-auto mb-4">
-                <div className="absolute inset-0 bg-[#3DF56B]/20 rounded-full animate-ping" />
-                <div className="relative w-full h-full bg-[#3DF56B]/10 rounded-full flex items-center justify-center border border-[#3DF56B]/30">
-                  <Loader2 className="w-7 h-7 animate-spin text-[#3DF56B]" />
+              <div className="relative w-14 h-14 mx-auto mb-4 flex items-center justify-center">
+                <div className="spinner">
+                  <div></div><div></div><div></div><div></div><div></div>
+                  <div></div><div></div><div></div><div></div><div></div>
                 </div>
               </div>
               <p className="text-white font-medium">Waiting for login...</p>
@@ -876,7 +896,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
           )}
           {authError && <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-2xl"><p className="text-sm text-red-400">{authError}</p></div>}
           <button onClick={() => { setAuthMode("select"); setAuthError(""); setIsAuthenticating(false); }} 
-            className="relative w-full h-12 rounded-2xl transition-all duration-300 overflow-hidden group hover:scale-[1.01] active:scale-[0.99]"
+            className="relative w-3/4 mx-auto block h-12 rounded-full transition-all duration-300 overflow-hidden group hover:scale-[1.01] active:scale-[0.99] mt-4"
             style={{
               background: 'rgba(255, 255, 255, 0.05)',
               border: '1px solid rgba(255, 255, 255, 0.1)',
@@ -1095,16 +1115,19 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
             <p className="text-zinc-400 text-sm">Play Minecraft without a Microsoft account</p>
           </div>
 
-          <div className="space-y-4 mb-8">
+          <div className="space-y-4 mb-8 w-3/4 mx-auto block">
             <AnimatedInput 
               value={offlineUsername} 
               onChange={(e) => {
                 setOfflineUsername(e.target.value);
                 setAuthError("");
+                setIsTyping(true);
+                if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+                typingTimeoutRef.current = setTimeout(() => setIsTyping(false), 1000);
               }}
               placeholder="Username" 
               maxLength={16}
-              className="h-14 text-base font-medium bg-black border-zinc-800"
+              className="h-14 text-base font-medium bg-black border-zinc-800 rounded-full"
               autoFocus 
             />
             {isAuthenticating && (
@@ -1131,7 +1154,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
               setOfflineUsername(""); 
               setAuthError(""); 
             }} 
-            className="relative w-full h-12 rounded-2xl transition-all duration-300 overflow-hidden group hover:scale-[1.01] active:scale-[0.99]"
+            className="relative w-3/4 mx-auto block h-12 rounded-full transition-all duration-300 overflow-hidden group hover:scale-[1.01] active:scale-[0.99]"
             style={{
               background: 'rgba(255, 255, 255, 0.05)',
               border: '1px solid rgba(255, 255, 255, 0.1)',
@@ -1146,18 +1169,24 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
 
   return (
     <div className="min-h-screen relative flex flex-col overflow-hidden bg-black">
-      {/* Gradient background image with smooth transition and conditional greyscale filter */}
+      {/* Gradient background image with hue rotation animation */}
       <motion.div 
-        className={`absolute inset-0 bg-cover bg-center pointer-events-none ${authMode === "dragon" ? "grayscale" : ""}`}
+        className="absolute inset-0 pointer-events-none"
         initial={{ opacity: 0 }}
         animate={{ opacity: showContent ? 1 : 0 }}
         transition={{ duration: 1.2, ease: [0.16, 1, 0.3, 1] }}
-        style={{
-          backgroundImage: 'url(/image1.png)',
-          backgroundSize: 'cover',
-          backgroundPosition: 'center'
-        }}
-      />
+      >
+        <motion.div
+          className="absolute inset-0 bg-cover bg-center"
+          animate={{ filter: isTyping ? ["hue-rotate(0deg)", "hue-rotate(360deg)"] : "hue-rotate(0deg)" }}
+          transition={{ duration: isTyping ? 8 : 20, repeat: Infinity, ease: "linear" }}
+          style={{
+            backgroundImage: 'url(/blue-black-gradient.png)',
+            backgroundSize: 'cover',
+            backgroundPosition: 'center'
+          }}
+        />
+      </motion.div>
       
       {/* Color overlay transition */}
       <motion.div
@@ -1170,25 +1199,8 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
         }}
       />
 
-      {/* Decorative shape - Left side (c1.svg mirrored) */}
-      <motion.div
-        className="absolute left-0 top-0 w-[500px] h-[600px] opacity-40 pointer-events-none z-10"
-        initial={{ opacity: 0, x: -100 }}
-        animate={{ opacity: 0.4, x: 0 }}
-        transition={{ duration: 2, ease: [0.16, 1, 0.3, 1] }}
-      >
-        <img src="/c1.svg" alt="" className="w-full h-full" style={{ transform: 'scaleX(-1)' }} />
-      </motion.div>
 
-      {/* Decorative shape - Right side (c2.svg) */}
-      <motion.div
-        className="absolute right-0 top-1/3 w-[500px] h-[500px] opacity-40 pointer-events-none z-10"
-        initial={{ opacity: 0, x: 100 }}
-        animate={{ opacity: 0.4, x: 0 }}
-        transition={{ duration: 2, delay: 0.2, ease: [0.16, 1, 0.3, 1] }}
-      >
-        <img src="/c2.svg" alt="" className="w-full h-full" />
-      </motion.div>
+
       
       {/* Subtle animated particles/stars effect */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none">

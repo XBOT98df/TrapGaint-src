@@ -507,7 +507,7 @@ export function AccountDialog({ open, onOpenChange, account }: AccountDialogProp
                   <div className="flex gap-4">
                     <Button
                       onClick={handleOpenGameLocation}
-                      className="bg-[#26272e] hover:bg-[#2f313a] text-white border border-white/5 flex-1 h-11"
+                      className="bg-transparent hover:bg-white/5 text-white border border-white/20 flex-1 h-11 rounded-full"
                     >
                       <FolderOpen className="w-4 h-4 mr-2" />
                       Open Game Location
@@ -515,7 +515,7 @@ export function AccountDialog({ open, onOpenChange, account }: AccountDialogProp
                     <Button
                       onClick={handleLogout}
                       disabled={isLoggingOut}
-                      className="bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/10 flex-1 h-11"
+                      className="bg-transparent hover:bg-red-500/10 text-red-400 border border-red-500/20 flex-1 h-11 rounded-full"
                     >
                       <LogOut className="w-4 h-4 mr-2" />
                       {isLoggingOut ? "Logging out..." : "Logout"}

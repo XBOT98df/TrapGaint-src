@@ -10484,6 +10484,8 @@ impl MinecraftLauncher {
             32 => Some("menace.gif"),
             33 => Some("moonlight_trail.gif"),
             34 => Some("new_years.gif"),
+            35 => Some("SkinMC-Cape-160502.gif"),
+            36 => Some("JulianClark.gif"),
             _ => None,
         }
     }
@@ -10767,11 +10769,15 @@ impl MinecraftLauncher {
         // key -> vanilla default. Deliberately limited to camera/mouse feel:
         // graphics or audio settings legitimately differ between old and new
         // versions, but a player's aim should not.
-        const FEEL_KEYS: [(&str, &str); 5] = [
+        //
+        // NOTE: do NOT sync rawMouseInput. Forcing raw input from a modern root
+        // profile onto 1.16.x / old LWJGL on macOS has been observed to break an
+        // axis (look only up/down) or make the camera feel hypersensitive. Let
+        // each version keep its own raw-input choice.
+        const FEEL_KEYS: [(&str, &str); 4] = [
             ("fov", "0.0"),
             ("mouseSensitivity", "0.5"),
             ("mouseWheelSensitivity", "1.0"),
-            ("rawMouseInput", "true"),
             ("invertYMouse", "false"),
         ];
 

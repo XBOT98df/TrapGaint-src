@@ -92,6 +92,34 @@ const PARTNERSHIPS_DATA: PartnershipCard[] = [
     title: "Carrot Nametag",
     description: "Crunchy Carrot nametag design.",
     image: "/nametag/carrot.png"
+  },
+  {
+    id: "nametag-lotus",
+    tier: "NAMETAG",
+    title: "Lotus Nametag",
+    description: "Elegant Lotus nametag design.",
+    image: "/nametag/lotus.png"
+  },
+  {
+    id: "nametag-cactus",
+    tier: "NAMETAG",
+    title: "Cactus Nametag",
+    description: "Prickly Cactus nametag design.",
+    image: "/nametag/cactus.png"
+  },
+  {
+    id: "nametag-claude",
+    tier: "NAMETAG",
+    title: "Claude Nametag",
+    description: "Claude nametag design.",
+    image: "/nametag/claude.png"
+  },
+  {
+    id: "nametag-unkown",
+    tier: "NAMETAG",
+    title: "Enigma Nametag",
+    description: "Shrouded in mystery, reveal your true aura.",
+    image: "/nametag/unkown.png"
   }
 ];
 

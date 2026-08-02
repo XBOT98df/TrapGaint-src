@@ -20,6 +20,8 @@ public class CapeManager {
     private static final String ANIMATED_CAPE_MENACE_RESOURCE = "assets/dragonclient/textures/capes/menace.gif";
     private static final String ANIMATED_CAPE_MOONLIGHT_RESOURCE = "assets/dragonclient/textures/capes/moonlight_trail.gif";
     private static final String ANIMATED_CAPE_NEW_YEARS_RESOURCE = "assets/dragonclient/textures/capes/new_years.gif";
+    private static final String ANIMATED_CAPE_CYAN_CROSS_RESOURCE = "assets/dragonclient/textures/capes/SkinMC-Cape-160502.gif";
+    private static final String ANIMATED_CAPE_JULIAN_RESOURCE = "assets/dragonclient/textures/capes/JulianClark.gif";
 
     private static final Identifier CAPE_1 = Identifier.of("dragonclient", "textures/capes/cape1.png");
     private static final Identifier CAPE_2 = Identifier.of("dragonclient", "textures/capes/cape2.png");
@@ -44,6 +46,8 @@ public class CapeManager {
     private static final Identifier CAPE_MENACE_ANIMATED = Identifier.of("dragonclient", "dynamic/capes/menace_animated");
     private static final Identifier CAPE_MOONLIGHT_ANIMATED = Identifier.of("dragonclient", "dynamic/capes/moonlight_trail_animated");
     private static final Identifier CAPE_NEW_YEARS_ANIMATED = Identifier.of("dragonclient", "dynamic/capes/new_years_animated");
+    private static final Identifier CAPE_CYAN_CROSS_ANIMATED = Identifier.of("dragonclient", "dynamic/capes/cape_160502_animated");
+    private static final Identifier CAPE_JULIAN_ANIMATED = Identifier.of("dragonclient", "dynamic/capes/julian_clark_animated");
 
     private static CapeManager instance;
     private int equippedCapeIndex = -1;
@@ -121,6 +125,10 @@ public class CapeManager {
                 return ensureAnimatedCapeTexture(33, CAPE_MOONLIGHT_ANIMATED, "dragonclient_animated_cape_moonlight", ANIMATED_CAPE_MOONLIGHT_RESOURCE);
             case 34:
                 return ensureAnimatedCapeTexture(34, CAPE_NEW_YEARS_ANIMATED, "dragonclient_animated_cape_new_years", ANIMATED_CAPE_NEW_YEARS_RESOURCE);
+            case 35:
+                return ensureAnimatedCapeTexture(35, CAPE_CYAN_CROSS_ANIMATED, "dragonclient_animated_cape_160502", ANIMATED_CAPE_CYAN_CROSS_RESOURCE);
+            case 36:
+                return ensureAnimatedCapeTexture(36, CAPE_JULIAN_ANIMATED, "dragonclient_animated_cape_julian", ANIMATED_CAPE_JULIAN_RESOURCE);
             default:
                 return null;
         }
