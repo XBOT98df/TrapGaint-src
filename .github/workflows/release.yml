@@ -143,40 +143,6 @@ jobs:
       - name: Install npm dependencies
         run: npm install
 
-      # Set up Windows Code Signing Certificate
-      - name: Setup Windows Certificate
-        if: matrix.platform == 'windows-latest'
-        id: import-cert
-        shell: pwsh
-        env:
-          CERT_BASE64: ${{ secrets.WINDOWS_CER_BASE64 }}
-          CERT_PASSWORD: ${{ secrets.WINDOWS_CER_PASSWORD }}
-        run: |
-          $pfxPath = "$env:USERPROFILE\cert.pfx"
-          $certBytes = [System.Convert]::FromBase64String($env:CERT_BASE64)
-          [System.IO.File]::WriteAllBytes($pfxPath, $certBytes)
-          
-          $securePassword = ConvertTo-SecureString -String $env:CERT_PASSWORD -Force -AsPlainText
-          $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePassword
-          Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\Root -Password $securePassword
-          
-          echo "THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_OUTPUT
-          echo "Successfully imported certificate with thumbprint: $($cert.Thumbprint)"
-
-      - name: Inject Certificate Thumbprint to Tauri Config
-        if: matrix.platform == 'windows-latest'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const configPath = 'src-tauri/tauri.conf.json';
-            const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-            config.bundle = config.bundle || {};
-            config.bundle.windows = config.bundle.windows || {};
-            config.bundle.windows.certificateThumbprint = '${{ steps.import-cert.outputs.THUMBPRINT }}';
-            fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-            console.log('Injected certificate thumbprint into tauri.conf.json');
-
       # Build only. tauri-action can only upload to a release in the repo it
       # runs from, so the bundles are pushed to the public repo by hand below.
       - name: Build Tauri app
@@ -186,7 +152,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           CI: true
         with:
-          args: --target ${{ matrix.target }} --verbose
+          args: --target ${{ matrix.target }}
           includeUpdaterJson: false
 
       - name: Remove quarantine from macOS app
