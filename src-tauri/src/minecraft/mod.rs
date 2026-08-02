@@ -8728,6 +8728,21 @@ impl MinecraftLauncher {
                 std::fs::create_dir_all(&instance_saves).ok();
             }
 
+            // Isolated instances start at vanilla defaults while modern vanilla
+            // versions share the tuned root profile, so the same player gets a
+            // different FOV/sensitivity the moment they switch to e.g. 1.16.5
+            // ("camera way too fast"). Carry the mouse/camera feel over.
+            let synced = Self::sync_feel_options(
+                &self.game_dir.join("options.txt"),
+                &instances_dir.join("options.txt"),
+            );
+            if !synced.is_empty() {
+                log_callback(format!(
+                    "[INFO] Applied shared control settings to instance: {}",
+                    synced.join(", ")
+                ));
+            }
+
             instances_dir
         } else {
             self.game_dir.clone()
@@ -10737,6 +10752,77 @@ impl MinecraftLauncher {
             println!("ARM64 natives patching complete");
             Ok(())
         }
+    }
+
+    /// Copy the mouse/camera "feel" settings from the shared root options.txt
+    /// into an isolated instance's options.txt so every version plays the same.
+    ///
+    /// Only values the player never touched inside the instance (still at their
+    /// vanilla default, or absent) are overwritten; a per-version tweak made
+    /// in-game survives future launches. Returns the keys that were written.
+    fn sync_feel_options(
+        root_options: &std::path::Path,
+        instance_options: &std::path::Path,
+    ) -> Vec<String> {
+        // key -> vanilla default. Deliberately limited to camera/mouse feel:
+        // graphics or audio settings legitimately differ between old and new
+        // versions, but a player's aim should not.
+        const FEEL_KEYS: [(&str, &str); 5] = [
+            ("fov", "0.0"),
+            ("mouseSensitivity", "0.5"),
+            ("mouseWheelSensitivity", "1.0"),
+            ("rawMouseInput", "true"),
+            ("invertYMouse", "false"),
+        ];
+
+        let root = match std::fs::read_to_string(root_options) {
+            Ok(content) => content,
+            Err(_) => return Vec::new(),
+        };
+        let mut root_values: std::collections::HashMap<&str, &str> =
+            std::collections::HashMap::new();
+        for line in root.lines() {
+            if let Some((key, value)) = line.trim_end_matches('\r').split_once(':') {
+                root_values.insert(key, value);
+            }
+        }
+
+        let instance = std::fs::read_to_string(instance_options).unwrap_or_default();
+        let mut lines: Vec<String> = instance
+            .lines()
+            .map(|l| l.trim_end_matches('\r').to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+
+        let mut written = Vec::new();
+        for (key, default_value) in FEEL_KEYS {
+            let Some(root_value) = root_values.get(key) else {
+                continue;
+            };
+            let prefix = format!("{}:", key);
+            match lines.iter_mut().find(|l| l.starts_with(&prefix)) {
+                Some(line) => {
+                    let current = &line[prefix.len()..];
+                    if current != *root_value && current == default_value {
+                        *line = format!("{}{}", prefix, root_value);
+                        written.push(key.to_string());
+                    }
+                }
+                None => {
+                    lines.push(format!("{}{}", prefix, root_value));
+                    written.push(key.to_string());
+                }
+            }
+        }
+
+        if !written.is_empty() {
+            let mut content = lines.join("\n");
+            content.push('\n');
+            if std::fs::write(instance_options, content).is_err() {
+                return Vec::new();
+            }
+        }
+        written
     }
 
     fn detect_lwjgl_version(version_json: &serde_json::Value) -> u32 {
