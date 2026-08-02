@@ -182,7 +182,7 @@ const LOADER_WALLPAPERS: Record<string, string> = {
   forge: forgeBanner,
   fabric: wallTrials,
   quilt: quiltBanner,
-  client: clientBanner,
+  client: "/wallpaper_minecraft_nether_update_2560x1440.png",
   dragon: "/home-banner.jpg",
   misc: wallCatsPandas,
   bedrock: wallFallCampaign,
@@ -7181,13 +7181,13 @@ export default function Launcher() {
                       animate={{ opacity: 0.85 }}
                       exit={{ opacity: 0 }}
                       transition={{ duration: 0.5, ease: [0.25, 0.46, 0.45, 0.94] }}
-                      className={`absolute inset-0 ${activeLoader !== 'client' ? 'bg-cover bg-center' : ''} grayscale`}
+                      className="absolute inset-0 bg-cover bg-center grayscale"
                       style={{
-                        ...(activeLoader !== 'client' ? { backgroundImage: `url(${currentWallpaper})`, backgroundSize: 'cover' } : {}),
+                        backgroundImage: `url(${currentWallpaper})`,
+                        backgroundSize: 'cover',
                         zIndex: 1,
                       }}
                     >
-                      {activeLoader === 'client' && <video src="/gif.mp4" autoPlay loop muted playsInline className="w-full h-full object-cover object-[center_90%]" />}
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -7200,13 +7200,13 @@ export default function Launcher() {
                       animate={{ opacity: 0.25 }}
                       exit={{ opacity: 0 }}
                       transition={{ duration: 0.4, ease: [0.25, 0.46, 0.45, 0.94] }}
-                      className={`absolute inset-0 ${activeLoader !== 'client' ? 'bg-cover bg-center' : ''}`}
+                      className="absolute inset-0 bg-cover bg-center"
                       style={{
-                        ...(activeLoader !== 'client' ? { backgroundImage: `url(${currentWallpaper})`, backgroundSize: 'cover' } : {}),
+                        backgroundImage: `url(${currentWallpaper})`,
+                        backgroundSize: 'cover',
                         zIndex: 1,
                       }}
                     >
-                      {activeLoader === 'client' && <video src="/gif.mp4" autoPlay loop muted playsInline className="w-full h-full object-cover object-[center_90%]" />}
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -7221,9 +7221,10 @@ export default function Launcher() {
                   transition={{ 
                     opacity: { duration: 0.8, ease: [0.16, 1, 0.3, 1] }
                   }}
-                  className={`absolute inset-0 ${activeLoader !== 'client' ? 'bg-cover bg-center' : ''}`}
+                  className="absolute inset-0 bg-cover bg-center"
                   style={{
-                    ...(activeLoader !== 'client' ? { backgroundImage: `url(${currentWallpaper})`, backgroundSize: 'cover' } : {}),
+                    backgroundImage: `url(${currentWallpaper})`,
+                    backgroundSize: 'cover',
                     clipPath: (isInstalling || isLaunching)
                       ? `inset(0 ${100 - (isInstalling ? installProgress : launchProgress)}% 0 0)` 
                       : 'inset(0 0 0 0)',
@@ -7231,12 +7232,11 @@ export default function Launcher() {
                     zIndex: 2,
                     filter: activeLoader === 'misc'
                       ? 'hue-rotate(320deg) saturate(1.2)'
-                      : (activeLoader === 'vanilla' || activeLoader === 'quilt')
+                      : (activeLoader === 'vanilla' || activeLoader === 'quilt' || activeLoader === 'client')
                         ? 'hue-rotate(320deg) saturate(1.2)'
                         : 'none'
                   }}
                 >
-                  {activeLoader === 'client' && <video src="/gif.mp4" autoPlay loop muted playsInline className="w-full h-full object-cover object-[center_90%]" />}
                 </motion.div>
               </>
 
@@ -7244,7 +7244,7 @@ export default function Launcher() {
             <div
               className="absolute inset-0"
               style={{
-                background: (activeLoader === 'quilt' || activeLoader === 'client')
+                background: (activeLoader === 'quilt')
                   ? 'linear-gradient(to bottom, transparent 0%, transparent 20%, rgba(0,0,0,0.5) 50%, rgba(0,0,0,0.9) 80%, #000000 100%)'
                   : 'linear-gradient(to bottom, transparent 0%, transparent 40%, rgba(0,0,0,0.4) 65%, rgba(0,0,0,0.8) 85%, #000000 100%)',
                 zIndex: 4
