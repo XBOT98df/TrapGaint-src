@@ -2426,7 +2426,10 @@ public final class HudMods {
      *  pack: the file sat in Options -> Resource Packs as a selected, red
      *  (incompatible) entry. Vanilla drops a selection whose file is gone, so
      *  deleting the file is the whole job. */
-    private static final String LEGACY_PACK = "trapgaint-dark-theme.zip";
+    private static final String[] LEGACY_PACKS = {
+        "trapgaint-dark-theme.zip",
+        "trapgaint-icons.zip"
+    };
     private static boolean legacySwept = false;
     private static int legacyTries = 0;
 
@@ -2442,14 +2445,50 @@ public final class HudMods {
             java.io.File[] files = dir.listFiles();
             if (files == null) return;
             for (java.io.File f : files) {
-                // The prefix also catches a half-written .tmp-<hex> stage file.
-                if (f.getName().startsWith(LEGACY_PACK) && f.delete()) {
-                    TrapGaintClientAgent.debugLog("[TrapGaint] removed stale pack " + f.getName());
+                for (String legacyPack : LEGACY_PACKS) {
+                    // The prefix also catches a half-written .tmp-<hex> stage file.
+                    if (f.getName().startsWith(legacyPack) && f.delete()) {
+                        TrapGaintClientAgent.debugLog("[TrapGaint] removed stale pack " + f.getName());
+                        removeLegacyPackFromOptions(legacyPack);
+                        break;
+                    }
                 }
             }
         } catch (Throwable t) {
             legacySwept = true;
         }
+    }
+
+    /** Removes only TrapGaint's old generated pack entry. User packs and their
+     *  order stay untouched. */
+    private static void removeLegacyPackFromOptions(String packName) {
+        try {
+            java.io.File game = gameDirArgument();
+            if (game == null) return;
+            java.io.File options = new java.io.File(game, "options.txt");
+            if (!options.isFile()) return;
+
+            String entry = "\"file/" + packName + "\"";
+            java.util.List<String> lines = java.nio.file.Files.readAllLines(
+                options.toPath(), java.nio.charset.StandardCharsets.UTF_8);
+            boolean changed = false;
+            for (int i = 0; i < lines.size(); i++) {
+                String before = lines.get(i);
+                if (before.startsWith("resourcePacks:")
+                    || before.startsWith("incompatibleResourcePacks:")) {
+                    String after = before.replace("," + entry, "")
+                        .replace(entry + ",", "").replace(entry, "");
+                    if (!before.equals(after)) {
+                        lines.set(i, after);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                java.nio.file.Files.write(options.toPath(), lines,
+                    java.nio.charset.StandardCharsets.UTF_8);
+            }
+        } catch (Throwable ignored) {}
     }
 
     // ======================= Java-rendered mods panel =======================

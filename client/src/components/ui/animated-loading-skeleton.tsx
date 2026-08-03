@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
+import { Plus } from 'lucide-react'
 
 // Interface for grid configuration structure
 interface GridConfig {
@@ -30,17 +31,16 @@ const AnimatedLoadingSkeleton = () => {
 
   // Variants for frame animations
   const frameVariants = {
-    hidden: { opacity: 0, scale: 0.95 }, // Initial state (hidden)
-    visible: { opacity: 1, scale: 1, transition: { duration: 0.5 } } // Transition to visible state
+    hidden: { opacity: 0 }, // Initial state (hidden)
+    visible: { opacity: 1, transition: { duration: 0.5 } } // Transition to visible state
   }
 
   // Variants for individual card animations
   const cardVariants = {
-    hidden: { y: 20, opacity: 0 }, // Initial state (off-screen)
+    hidden: { opacity: 0 }, // Initial state
     visible: (i: number) => ({ // Animate based on card index
-      y: 0,
       opacity: 1,
-      transition: { delay: i * 0.1, duration: 0.4 } // Staggered animation
+      transition: { delay: i * 0.06, duration: 0.3 } // Staggered animation
     })
   }
 
@@ -53,9 +53,10 @@ const AnimatedLoadingSkeleton = () => {
       initial="hidden"
       animate="visible"
     >
-      <div className="relative overflow-hidden rounded-lg bg-transparent h-full p-8">
+      <div className="relative overflow-hidden bg-transparent h-full">
+        <div className="-translate-x-1/2 -top-px pointer-events-none absolute left-1/2 w-screen border-t border-white/10" />
         {/* Grid of animated cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 w-full border-l border-white/10">
           {[...Array(config.numCards)].map((_, i) => (
             <motion.div
               key={i}
@@ -63,46 +64,40 @@ const AnimatedLoadingSkeleton = () => {
               initial="hidden"
               animate="visible"
               custom={i}
-              whileHover={{ scale: 1.02 }}
-              className="bg-zinc-800/40 rounded-lg shadow-sm p-4 border border-white/5"
+              className="relative h-[100px] overflow-hidden flex border-b border-r border-white/10 bg-transparent"
             >
-              {/* Card placeholders */}
-              <motion.div
-                className="h-32 bg-zinc-700/50 rounded-md mb-3"
-                animate={{
-                  background: [
-                    "rgba(63, 63, 70, 0.5)",
-                    "rgba(82, 82, 91, 0.5)",
-                    "rgba(63, 63, 70, 0.5)"
-                  ],
-                }}
-                transition={{ duration: 1.5, repeat: Infinity }}
-              />
-              <motion.div
-                className="h-3 w-3/4 bg-zinc-700/50 rounded mb-2"
-                animate={{
-                  background: [
-                    "rgba(63, 63, 70, 0.5)",
-                    "rgba(82, 82, 91, 0.5)",
-                    "rgba(63, 63, 70, 0.5)"
-                  ],
-                }}
-                transition={{ duration: 1.5, repeat: Infinity }}
-              />
-              <motion.div
-                className="h-3 w-1/2 bg-zinc-700/50 rounded"
-                animate={{
-                  background: [
-                    "rgba(63, 63, 70, 0.5)",
-                    "rgba(82, 82, 91, 0.5)",
-                    "rgba(63, 63, 70, 0.5)"
-                  ],
-                }}
-                transition={{ duration: 1.5, repeat: Infinity }}
-              />
+              <Plus className="-right-[12.5px] -bottom-[12.5px] absolute z-20 size-6 text-white/20 hidden md:block pointer-events-none" strokeWidth={1} />
+              <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:32px_32px] [mask-image:radial-gradient(ellipse_50%_50%_at_50%_50%,#000_70%,transparent_100%)] z-10 pointer-events-none"></div>
+              {/* Card content placeholders */}
+              <div className="flex w-full items-center gap-3 px-6 py-4">
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                  <motion.div
+                    className="h-5 w-3/5 rounded bg-white/[0.06]"
+                    animate={{
+                      opacity: [0.4, 0.8, 0.4],
+                    }}
+                    transition={{ duration: 1.8, repeat: Infinity, delay: i * 0.08 }}
+                  />
+                  <motion.div
+                    className="h-3.5 w-2/5 rounded bg-white/[0.04]"
+                    animate={{
+                      opacity: [0.3, 0.6, 0.3],
+                    }}
+                    transition={{ duration: 1.8, repeat: Infinity, delay: i * 0.08 + 0.2 }}
+                  />
+                </div>
+                <motion.div
+                  className="h-7 w-12 rounded-full bg-white/[0.05] shrink-0"
+                  animate={{
+                    opacity: [0.3, 0.6, 0.3],
+                  }}
+                  transition={{ duration: 1.8, repeat: Infinity, delay: i * 0.08 + 0.1 }}
+                />
+              </div>
             </motion.div>
           ))}
         </div>
+        <div className="-translate-x-1/2 -bottom-px pointer-events-none absolute left-1/2 w-screen border-b border-white/10" />
       </div>
     </motion.div>
   )

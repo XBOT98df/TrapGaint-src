@@ -65,6 +65,8 @@ import { Oneko } from "@/components/ui/oneko";
 import { RedeemCodeDialog } from "@/components/RedeemCodeDialog";
 import { useMembership } from "@/hooks/useMembership";
 import { AccountDialog } from "@/components/AccountDialog";
+import { CursorGallery } from "@/components/CursorGallery";
+import { CapeGallery } from "@/components/CapeGallery";
 import { Button3D } from "@/components/ui/button-3d";
 import { ShinyButton } from "@/components/ui/shiny-button";
 import { UpdateDialog, CheckForUpdatesButton } from "@/components/UpdateDialog";
@@ -998,33 +1000,33 @@ const CAPE_OPTIONS = [
   { index: 2, name: "15th Anniversary", image: "/capes/cape3.png" },
   { index: 3, name: "Common", image: "/capes/cape4.png" },
   { index: 4, name: "Animated Fire", image: "/capes/cape5.gif" },
-  { index: 5, name: "Cape 10", image: "/capes/cape10.png" },
-  { index: 6, name: "Cape 11", image: "/capes/cape11.png" },
-  { index: 7, name: "Cape 12", image: "/capes/cape12.png" },
-  { index: 8, name: "Cape 13", image: "/capes/cape13.png" },
+  { index: 5, name: "Abyssal Void", image: "/capes/cape10.png" },
+  { index: 6, name: "Crimson Peak", image: "/capes/cape11.png" },
+  { index: 7, name: "Neon Phantom", image: "/capes/cape12.png" },
+  { index: 8, name: "Astral Weave", image: "/capes/cape13.png" },
   { index: 9, name: "Animated 2016", image: "/capes/cape14.gif" },
   { index: 10, name: "Enchanter", image: "/capes/cape15.gif" },
   { index: 11, name: "Shiny Pickaxe", image: "/capes/cape16.gif" },
-  { index: 12, name: "Cape 17", image: "/capes/cape17.png" },
+  { index: 12, name: "Solar Flare", image: "/capes/cape17.png" },
   { index: 13, name: "ThirtyVirus Code Red", image: "/capes/cape18.gif" },
-  { index: 14, name: "Cape 6", image: "/capes/cape6.png" },
-  { index: 15, name: "Cape 7", image: "/capes/cape7.png" },
-  { index: 16, name: "Cape 8", image: "/capes/cape8.png" },
-  { index: 17, name: "Cape 9", image: "/capes/cape9.png" },
+  { index: 14, name: "Obsidian Edge", image: "/capes/cape6.png" },
+  { index: 15, name: "Frostbite", image: "/capes/cape7.png" },
+  { index: 16, name: "Venom Strike", image: "/capes/cape8.png" },
+  { index: 17, name: "Midnight Shadow", image: "/capes/cape9.png" },
   { index: 18, name: "DO Animated", image: "/capes/do.gif" },
-  { index: 19, name: "SkinMC 15433", image: "/capes/SkinMC-Cape-15433.png" },
-  { index: 20, name: "SkinMC 91129", image: "/capes/SkinMC-Cape-91129.png" },
-  { index: 21, name: "SkinMC 15460", image: "/capes/SkinMC-Cape-15460.png" },
-  { index: 22, name: "SkinMC 4985", image: "/capes/SkinMC-Cape-4985.png" },
-  { index: 23, name: "SkinMC 155912", image: "/capes/SkinMC-Cape-155912.png" },
-  { index: 24, name: "SkinMC 155822", image: "/capes/SkinMC-Cape-155822.png" },
-  { index: 25, name: "SkinMC 155834", image: "/capes/SkinMC-Cape-155834.png" },
-  { index: 26, name: "SkinMC 156238", image: "/capes/SkinMC-Cape-156238.png" },
-  { index: 27, name: "SkinMC 155867", image: "/capes/SkinMC-Cape-155867.png" },
-  { index: 28, name: "SkinMC 156221", image: "/capes/SkinMC-Cape-156221.png" },
-  { index: 29, name: "SkinMC 155622", image: "/capes/SkinMC-Cape-155622.png" },
-  { index: 30, name: "SkinMC 155769", image: "/capes/SkinMC-Cape-155769.png" },
-  { index: 31, name: "Adobe Express", image: "/capes/Adobe Express - file.png" },
+  { index: 19, name: "Golden Legacy", image: "/capes/SkinMC-Cape-15433.png" },
+  { index: 20, name: "Cyber Neon", image: "/capes/SkinMC-Cape-91129.png" },
+  { index: 21, name: "Emerald Glade", image: "/capes/SkinMC-Cape-15460.png" },
+  { index: 22, name: "Phantom Menace", image: "/capes/SkinMC-Cape-4985.png" },
+  { index: 23, name: "Cosmic Dust", image: "/capes/SkinMC-Cape-155912.png" },
+  { index: 24, name: "Blood Moon", image: "/capes/SkinMC-Cape-155822.png" },
+  { index: 25, name: "Arctic Wind", image: "/capes/SkinMC-Cape-155834.png" },
+  { index: 26, name: "Dragon Scale", image: "/capes/SkinMC-Cape-156238.png" },
+  { index: 27, name: "Shadow Fall", image: "/capes/SkinMC-Cape-155867.png" },
+  { index: 28, name: "Void Walker", image: "/capes/SkinMC-Cape-156221.png" },
+  { index: 29, name: "Stardust", image: "/capes/SkinMC-Cape-155622.png" },
+  { index: 30, name: "Ruby Crest", image: "/capes/SkinMC-Cape-155769.png" },
+  { index: 31, name: "Vibrant Spectrum", image: "/capes/Adobe Express - file.png" },
   { index: 32, name: "Menace", image: "/capes/menace.gif" },
   { index: 33, name: "Moonlight Trail", image: "/capes/moonlight_trail.gif" },
   { index: 34, name: "New Years", image: "/capes/new_years.gif" },
@@ -1050,7 +1052,7 @@ const normalizeCapeIndex = (index: number | null | undefined): number | null => 
 const DISPLAY_CAPE_OPTIONS = CAPE_OPTIONS.filter(
   (cape) => CAPE_INDEX_ALIASES[cape.index] === undefined
 );
-const CAPES_PER_PAGE = 4;
+const CAPES_PER_PAGE = 3;
 const CAPE_TOTAL_PAGES = Math.ceil(DISPLAY_CAPE_OPTIONS.length / CAPES_PER_PAGE);
 
 export default function Launcher() {
@@ -7473,8 +7475,8 @@ export default function Launcher() {
 
   // Premium Versions Tab
   const renderVersions = () => (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-black">
-      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+    <div className="h-full flex flex-col min-h-0 overflow-hidden bg-black">
+      <div className="h-full flex flex-col min-h-0 overflow-hidden">
         <AnimatePresence mode="wait">
           {/* Version Details View - Mod Manager Style */}
           {selectedVersionForDetails && versionDetails ? (
@@ -7699,13 +7701,13 @@ export default function Launcher() {
 
               {/* Content */}
               <div 
-                className={`flex-1 overflow-y-auto scrollbar-hide p-6 ${showInstallMods ? 'cursor-none' : ''}`}
+                className={`flex-1 overflow-y-auto scrollbar-hide ${showInstallMods ? '' : 'p-6'} ${showInstallMods ? 'cursor-none' : ''}`}
                 style={showInstallMods ? { cursor: 'none' } : {}}
                 onWheelCapture={showInstallMods ? handleModBrowserWheel : undefined}
               >
                 {showInstallMods ? (
                   /* Install Mods Grid */
-                  <div style={{ cursor: 'none' }} className="cursor-none [&_*]:cursor-none install-mods-container">
+                  <div style={{ cursor: 'none' }} className="cursor-none [&_*]:cursor-none install-mods-container h-full">
                     <style>{`
                       .install-mods-container,
                       .install-mods-container *,
@@ -7714,7 +7716,9 @@ export default function Launcher() {
                       .install-mods-container button,
                       .install-mods-container a,
                       .install-mods-container input,
-                      .install-mods-container [role="button"] {
+                      .install-mods-container [role="button"],
+                      .flex-1.overflow-y-auto.scrollbar-hide.cursor-none,
+                      .flex-1.overflow-y-auto.scrollbar-hide.cursor-none * {
                         cursor: none !important;
                       }
                     `}</style>
@@ -7724,11 +7728,12 @@ export default function Launcher() {
                     ) : visibleModBrowserItems.length > 0 ? (
                       <>
                         <div className="relative">
+                          <div className="-translate-x-1/2 -top-px pointer-events-none absolute left-1/2 w-screen border-t border-white/10" />
                           <div 
-                            className={`grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 cursor-none transition-opacity duration-200 ${
+                            className={`grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 w-full border-l border-white/10 cursor-none transition-opacity duration-200 ${
                               showModBrowserPageSkeleton ? 'opacity-35' : 'opacity-100'
                             }`}
-                            style={{ cursor: 'none', gridAutoRows: 'minmax(130px, auto)' }}
+                            style={{ cursor: 'none', gridAutoRows: '180px' }}
                           >
                           {visibleModBrowserItems.map((mod) => {
                             // Check if mod is already installed with improved matching
@@ -7779,20 +7784,19 @@ export default function Launcher() {
                               <FollowerPointerCard
                                 key={mod.project_id}
                                 title={mod.title}
-                                className="h-full"
+                                className="h-full relative group"
                               >
                                 <div
-                                  className="relative rounded-3xl transition-all overflow-hidden h-full cursor-none backdrop-blur-xl flex"
-                                  style={{
-                                    background: 'rgba(255, 255, 255, 0.08)',
-                                    border: '1px solid rgba(255, 255, 255, 0.12)',
-                                    boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.37)'
-                                  }}
+                                  className={`relative h-full transition-colors duration-200 overflow-hidden cursor-none flex border-b border-r border-white/10 ${
+                                    isInstalled ? 'bg-emerald-500/10 hover:bg-emerald-500/20' : 'bg-transparent hover:bg-white/5'
+                                  }`}
                                 >
+                                  <Plus className="-right-[12.5px] -bottom-[12.5px] absolute z-20 size-6 text-white/20 hidden md:block pointer-events-none" strokeWidth={1} />
+                                  <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:32px_32px] [mask-image:radial-gradient(ellipse_50%_50%_at_50%_50%,#000_70%,transparent_100%)] z-10 pointer-events-none"></div>
                                 {/* Mod Icon - 30% width, full height */}
-                                <div className="w-[30%] h-full bg-zinc-800 shrink-0 flex items-center justify-center overflow-hidden cursor-none">
+                                <div className="w-[30%] h-full shrink-0 flex items-center justify-center overflow-hidden cursor-none relative z-10">
                                   {mod.icon_url ? (
-                                    <img src={mod.icon_url} alt={mod.title} className="w-full h-full object-cover cursor-none" />
+                                    <img src={mod.icon_url} alt={mod.title} className="w-full h-full object-contain cursor-none drop-shadow-md" style={{ imageRendering: 'pixelated' }} />
                                   ) : (
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="cursor-none">
                                       <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="#3B82F6" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -7803,50 +7807,51 @@ export default function Launcher() {
                                 </div>
 
                                 {/* Mod Content - 70% width */}
-                                <div className="flex-1 p-3 flex flex-col justify-between cursor-none gap-2">
+                                <div className="flex-1 pl-6 pt-5 pr-4 pb-4 flex flex-col justify-between cursor-none gap-2 z-10">
                                   {/* Mod Info */}
                                   <div className="cursor-none">
-                                    <h3 className="text-white font-semibold text-lg truncate mb-0.5 cursor-none" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
+                                    <h3 className="text-white font-semibold text-2xl truncate mb-1 cursor-none" style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: "0.02em" }}>
                                       {mod.title}
                                     </h3>
-                                    <p className="text-zinc-400 text-sm truncate cursor-none" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
+                                    <p className="text-zinc-400 text-base truncate cursor-none" style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: "0.02em" }}>
                                       {mod.author || `${formatDownloads(mod.downloads)} downloads`} • {getMarketplaceSource(mod.source) === 'curseforge' ? 'CurseForge' : 'Modrinth'}
                                     </p>
                                   </div>
 
                                   {/* Install Button */}
-                                  <div className="relative z-10 flex justify-end cursor-none mt-auto">
+                                  <div className="absolute bottom-0 right-0 w-1/2 h-10 border-t border-l border-white/10 flex z-20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none group-hover:pointer-events-auto">
                                   {isInstalled ? (
-                                    <span className="h-8 px-4 bg-black rounded-full text-xs text-white font-medium flex items-center cursor-none shrink-0">
+                                    <div className="w-full h-full bg-emerald-500/10 text-emerald-400 flex items-center justify-center font-bold text-[11px] tracking-[0.2em] uppercase">
                                       Installed
-                                    </span>
+                                    </div>
                                   ) : (
                                     <button
                                       onClick={async () => {
                                         await handleDownloadMod(mod);
                                       }}
                                       disabled={isDownloadingMod === mod.project_id}
-                                      className="cursor-none h-8 px-4 bg-white hover:bg-zinc-100 disabled:bg-white/50 rounded-full text-xs text-black font-medium transition-colors shrink-0"
+                                      className="cursor-none w-full h-full bg-white hover:bg-zinc-200 disabled:bg-transparent disabled:text-white/30 text-black font-bold text-[11px] tracking-[0.2em] uppercase transition-colors flex items-center justify-center"
                                     >
                                       {isDownloadingMod === mod.project_id ? 'Installing...' : 'Install'}
                                     </button>
                                   )}
-                                </div>
+                                  </div>
                               </div>
                             </div>
                             </FollowerPointerCard>
                             );
                           })}
                           </div>
+                          
+                          <div className="-translate-x-1/2 -bottom-px pointer-events-none absolute left-1/2 w-screen border-b border-white/10" />
 
                           {showModBrowserPageSkeleton && (
                             <div className="pointer-events-none absolute inset-0 z-10">
-                              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 w-full border-l border-white/10">
                                 {Array.from({ length: Math.max(visibleModBrowserItems.length, MODS_PER_PAGE) }).map((_, index) => (
                                   <div
                                     key={`mod-browser-page-skeleton-${index}`}
-                                    className="rounded-3xl border border-white/10 bg-white/[0.045] p-4 backdrop-blur-xl"
-                                    style={{ boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.26)' }}
+                                    className="border-b border-r border-white/10 bg-transparent flex items-center h-[180px]"
                                   >
                                     <div className="flex h-full">
                                       <div className="w-[30%] rounded-2xl bg-white/10 animate-pulse" />
@@ -7869,28 +7874,19 @@ export default function Launcher() {
 
                         {/* Pagination */}
                         {modBrowserTotalHits > MODS_PER_PAGE && (
-                          <div className="flex flex-col items-center gap-2.5 mt-6 pb-4">
-                            <div className="flex items-center justify-center gap-2">
-                              {getVisiblePageIndices(modBrowserPage - 1, modBrowserPageCount).map((pageIndex) => (
-                                <button
-                                  key={`mod-browser-page-${pageIndex}`}
-                                  onClick={() => navigateModBrowserPage(pageIndex + 1)}
-                                  className={`cursor-none rounded-full transition-all ${
-                                    modBrowserPage - 1 === pageIndex
-                                      ? 'w-16 h-2 bg-white shadow-lg'
-                                      : 'w-2 h-2 bg-white/50 hover:bg-white/70 shadow-md'
-                                  }`}
-                                  aria-label={`Go to mod page ${pageIndex + 1}`}
-                                />
-                              ))}
-                            </div>
-                            <div className="text-[10px] uppercase tracking-[0.22em] text-white/28">
-                              Page {modBrowserPage} of {modBrowserPageCount}
-                            </div>
-                            <div className="flex items-center gap-1.5 text-[9px] uppercase tracking-[0.18em] text-white/18">
-                              <Mouse className="h-3 w-3 text-white/22" />
-                              <span>Scroll to change page</span>
-                            </div>
+                          <div className="flex items-center justify-center gap-2.5 mt-6 pb-4 cursor-none">
+                            {getVisiblePageIndices(modBrowserPage - 1, modBrowserPageCount).map((pageIndex) => (
+                              <button
+                                key={`mod-browser-page-${pageIndex}`}
+                                onClick={() => navigateModBrowserPage(pageIndex + 1)}
+                                className={`h-[3px] rounded-full transition-all duration-200 cursor-none ${
+                                  modBrowserPage - 1 === pageIndex
+                                    ? 'w-10 bg-white shadow-[0_0_12px_rgba(255,255,255,0.7)]'
+                                    : 'w-5 bg-white/50 hover:bg-white/70'
+                                }`}
+                                aria-label={`Go to mod page ${pageIndex + 1}`}
+                              />
+                            ))}
                           </div>
                         )}
                       </>
@@ -7917,31 +7913,30 @@ export default function Launcher() {
                     {isLoadingMods ? (
                       <AnimatedLoadingSkeleton />
                     ) : allMods.length > 0 ? (
-                      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                      <div className="relative">
+                        <div className="-translate-x-1/2 -top-px pointer-events-none absolute left-1/2 w-screen border-t border-white/10" />
+                        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 w-full border-l border-white/10">
                         {allMods.map((mod: any, i: number) => (
                           <div
                             key={i}
-                            className={`relative rounded-3xl p-6 transition-all overflow-hidden backdrop-blur-xl ${mod.enabled === false || isModPathDisabled(mod.path) ? 'opacity-50' : ''}`}
-                            style={{
-                              background: 'rgba(255, 255, 255, 0.08)',
-                              border: '1px solid rgba(255, 255, 255, 0.12)',
-                              boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.37)'
-                            }}
+                            className={`relative h-[100px] transition-colors duration-200 overflow-hidden flex border-b border-r border-white/10 bg-transparent hover:bg-white/5 group ${mod.enabled === false || isModPathDisabled(mod.path) ? 'opacity-50' : ''}`}
                           >
+                            <Plus className="-right-[12.5px] -bottom-[12.5px] absolute z-20 size-6 text-white/20 hidden md:block pointer-events-none" strokeWidth={1} />
+                            <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:32px_32px] [mask-image:radial-gradient(ellipse_50%_50%_at_50%_50%,#000_70%,transparent_100%)] z-10 pointer-events-none"></div>
                             {/* Mod Info Section */}
-                            <div className="flex w-full items-center justify-between gap-3">
+                            <div className="flex w-full items-center justify-between gap-3 px-6 py-4 relative z-10">
                               <div className="flex min-w-0 flex-1 flex-col">
-                                <span className="truncate font-semibold text-white text-base">
+                                <span className="truncate font-semibold text-white text-lg" style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: "0.02em" }}>
                                   {sanitizeModMetadataText(mod.display_name) || cleanModFileName(mod.name)}
                                 </span>
-                                <span className="text-white/80 text-sm">
+                                <span className="text-white/50 text-sm" style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: "0.02em" }}>
                                   {sanitizeModMetadataText(mod.version) || sanitizeModMetadataText(mod.author) || 'Unknown Version'}
                                 </span>
                               </div>
 
                               {/* Toggle Switch - Hide for Dragon Client mod */}
                               {!mod.name.toLowerCase().includes('dragonclient') && !mod.display_name?.toLowerCase().includes('dragon client') && (
-                                <div className="shrink-0">
+                                <div className="shrink-0 relative z-20">
                                   <FigmaSwitch
                                     checked={mod.enabled !== false && !isModPathDisabled(mod.path)}
                                     activeColor={modManagerTheme.accent}
@@ -7965,6 +7960,8 @@ export default function Launcher() {
                             </div>
                           </div>
                         ))}
+                        </div>
+                        <div className="-translate-x-1/2 -bottom-px pointer-events-none absolute left-1/2 w-screen border-b border-white/10" />
                       </div>
                     ) : (
                       <NoModsFound 
@@ -8451,7 +8448,7 @@ export default function Launcher() {
               )}
               
               <ScrollArea className="relative z-20 flex-1">
-                <div className="px-4 pb-4 pt-4">
+                <div className={activeLoader === "lapetus" ? "px-4 pb-4 pt-4" : ""}>
               {/* Show loading/empty state for Lapetus when no categories */}
               {activeLoader === "lapetus" && isLoadingModpacks ? (
                 <div className="flex flex-col items-center justify-center h-64 text-center">
@@ -8885,205 +8882,170 @@ export default function Launcher() {
                 </>
               ) : (
                 <>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 pb-4">
+                  <div className="relative grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 w-full border-l border-white/10">
+                    <div className="-translate-x-1/2 -top-px pointer-events-none absolute left-1/2 w-screen border-t border-white/10" />
+                    
                     {filteredCategories.map(category => {
-                    // Check if ANY version from this category is actually installed
-                    // Must match the EXACT major.minor version, not just a prefix
-                    const isCoustomCategory = category.id === COUSTOM_CATEGORY_ID;
-                    const categoryVersionKey = category.id.startsWith("misc-") ? category.id.replace("misc-", "") : category.id;
-                    const matchesInstalledCategory = (installedVersion: string) => {
-                      // For vanilla loader - must match exact major.minor
-                      if (activeLoader === "vanilla") {
-                        const majorMinor = getVanillaCategoryFromVersionId(installedVersion);
-                        return majorMinor === category.id;
-                      }
-                      // For forge loader
-                      if (activeLoader === "forge") {
-                        const mcVersion = installedVersion.split('-')[0];
-                        const parts = mcVersion.split('.');
-                        if (parts.length >= 2) {
-                          const majorMinor = `${parts[0]}.${parts[1]}`;
+                      const isCoustomCategory = category.id === COUSTOM_CATEGORY_ID;
+                      const categoryVersionKey = category.id.startsWith("misc-") ? category.id.replace("misc-", "") : category.id;
+                      const matchesInstalledCategory = (installedVersion: string) => {
+                        if (activeLoader === "vanilla") {
+                          const majorMinor = getVanillaCategoryFromVersionId(installedVersion);
                           return majorMinor === category.id;
                         }
-                        return false;
-                      }
-                      // For fabric loader
-                      if (activeLoader === "fabric") {
-                        const parts = installedVersion.split('-');
-                        const mcVersion = parts[parts.length - 1];
-                        const versionParts = mcVersion.split('.');
-                        if (versionParts.length >= 2) {
-                          const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
-                          return majorMinor === category.id;
-                        }
-                        return false;
-                      }
-                      // For quilt loader
-                      if (activeLoader === "quilt") {
-                        const parts = installedVersion.split('-');
-                        const mcVersion = parts[parts.length - 1];
-                        const versionParts = mcVersion.split('.');
-                        if (versionParts.length >= 2) {
-                          const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
-                          return majorMinor === category.id;
-                        }
-                        return false;
-                      }
-                      // For client loader (same format as fabric)
-                      if (activeLoader === "client") {
-                        const parts = installedVersion.split('-');
-                        const mcVersion = parts[parts.length - 1];
-                        const versionParts = mcVersion.split('.');
-                        if (versionParts.length >= 2) {
-                          const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
-                          return majorMinor === category.id;
-                        }
-                        return false;
-                      }
-                      // For dragon loader
-                      if (activeLoader === "dragon") {
-                        const parts = installedVersion.split('-');
-                        const mcVersion = parts[parts.length - 1];
-                        const versionParts = mcVersion.split('.');
-                        if (versionParts.length >= 2) {
-                          const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
-                          return majorMinor === category.id;
-                        }
-                        return false;
-                      }
-                      // For misc modpack categories grouped as misc-1.21, misc-1.20, etc.
-                      if (activeLoader === "misc") {
-                        const mcVersion = extractMcVersion(installedVersion);
-                        const versionParts = mcVersion.split('.');
-                        if (versionParts.length >= 2) {
-                          const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
-                          return majorMinor === categoryVersionKey;
-                        }
-                        return false;
-                      }
-
-                      return false;
-                    };
-
-                    const hasInstalledVersion = isCoustomCategory ? customMiscSelections.length > 0 : currentInstalledVersions.some(installedVersion => {
-                      const matches = matchesInstalledCategory(installedVersion);
-                      if (matches) {
-                        console.log(`[Card Color] Category ${category.id} has installed version: ${installedVersion}`);
-                      }
-                      return matches;
-                    });
-                    
-                    console.log(`[Card Color] Category ${category.id}: hasInstalled=${hasInstalledVersion}, loader=${activeLoader}`);
-                    
-                    // Count how many versions are installed for the badge - use same logic as hasInstalledVersion
-                    const installedCount = isCoustomCategory
-                      ? customMiscSelections.length
-                      : currentInstalledVersions.filter((installedVersion) => matchesInstalledCategory(installedVersion)).length;
-                    const installedRibbonStyle = getLoaderRibbonStyle(activeLoader);
-                    
-                    return (
-                      <div
-                        key={`${category.id}-${installedCount}`}
-                        className="cursor-pointer"
-                        onClick={() => {
-                          console.log('[Category Click] Selected:', category.id);
-                          console.log('[Category Click] Category versions:', category.versions.length);
-                          console.log('[Category Click] Current categories state:', currentCategories.map(c => ({ id: c.id, count: c.versions.length })));
-                          
-                          // Find the category from currentCategories to ensure we have the latest data
-                          const latestCategory = currentCategories.find(c => c.id === category.id);
-                          if (latestCategory) {
-                            console.log('[Category Click] Using latest category with', latestCategory.versions.length, 'versions');
-                            setSelectedCategory(latestCategory);
-                          } else {
-                            console.log('[Category Click] Category not found in currentCategories, using clicked category');
-                            setSelectedCategory(category);
+                        if (activeLoader === "forge") {
+                          const mcVersion = installedVersion.split('-')[0];
+                          const parts = mcVersion.split('.');
+                          if (parts.length >= 2) {
+                            const majorMinor = `${parts[0]}.${parts[1]}`;
+                            return majorMinor === category.id;
                           }
-                        }}
-                      >
-                        {/* Outer container with gradient shadow */}
-                        <div className="relative rounded-[40px] bg-transparent p-3.5 shadow-[0_25px_50px_-12px_rgba(0,0,0,0.4)] transition-all duration-300 hover:shadow-[0_25px_50px_-12px_rgba(0,0,0,0.6)]">
-                          {/* Inner highlight */}
-                          <div
-                            className="absolute inset-[1px] rounded-[39px] bg-gradient-to-b from-white/10 to-transparent pointer-events-none"
-                            style={{ height: "50%" }}
-                          />
+                          return false;
+                        }
+                        if (activeLoader === "fabric") {
+                          const parts = installedVersion.split('-');
+                          const mcVersion = parts[parts.length - 1];
+                          const versionParts = mcVersion.split('.');
+                          if (versionParts.length >= 2) {
+                            const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
+                            return majorMinor === category.id;
+                          }
+                          return false;
+                        }
+                        if (activeLoader === "quilt") {
+                          const parts = installedVersion.split('-');
+                          const mcVersion = parts[parts.length - 1];
+                          const versionParts = mcVersion.split('.');
+                          if (versionParts.length >= 2) {
+                            const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
+                            return majorMinor === category.id;
+                          }
+                          return false;
+                        }
+                        if (activeLoader === "client") {
+                          const parts = installedVersion.split('-');
+                          const mcVersion = parts[parts.length - 1];
+                          const versionParts = mcVersion.split('.');
+                          if (versionParts.length >= 2) {
+                            const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
+                            return majorMinor === category.id;
+                          }
+                          return false;
+                        }
+                        if (activeLoader === "dragon") {
+                          const parts = installedVersion.split('-');
+                          const mcVersion = parts[parts.length - 1];
+                          const versionParts = mcVersion.split('.');
+                          if (versionParts.length >= 2) {
+                            const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
+                            return majorMinor === category.id;
+                          }
+                          return false;
+                        }
+                        if (activeLoader === "misc") {
+                          const mcVersion = extractMcVersion(installedVersion);
+                          const versionParts = mcVersion.split('.');
+                          if (versionParts.length >= 2) {
+                            const majorMinor = `${versionParts[0]}.${versionParts[1]}`;
+                            return majorMinor === categoryVersionKey;
+                          }
+                          return false;
+                        }
+                        return false;
+                      };
+
+                      const hasInstalledVersion = isCoustomCategory ? customMiscSelections.length > 0 : currentInstalledVersions.some(installedVersion => {
+                        const matches = matchesInstalledCategory(installedVersion);
+                        if (matches) {
+                          console.log(`[Card Color] Category ${category.id} has installed version: ${installedVersion}`);
+                        }
+                        return matches;
+                      });
+                      
+                      console.log(`[Card Color] Category ${category.id}: hasInstalled=${hasInstalledVersion}, loader=${activeLoader}`);
+                      
+                      const installedCount = isCoustomCategory
+                        ? customMiscSelections.length
+                        : currentInstalledVersions.filter((installedVersion) => matchesInstalledCategory(installedVersion)).length;
+                      const installedRibbonStyle = getLoaderRibbonStyle(activeLoader);
+                      
+                      return (
+                        <div
+                          key={`${category.id}-${installedCount}`}
+                          className="relative h-60 w-full cursor-pointer transition-colors duration-200 group overflow-hidden border-b border-r border-white/10 bg-black flex flex-col justify-center items-center"
+                          onClick={() => {
+                            console.log('[Category Click] Selected:', category.id);
+                            console.log('[Category Click] Category versions:', category.versions.length);
+                            console.log('[Category Click] Current categories state:', currentCategories.map(c => ({ id: c.id, count: c.versions.length })));
+                            
+                            const latestCategory = currentCategories.find(c => c.id === category.id);
+                            if (latestCategory) {
+                              console.log('[Category Click] Using latest category with', latestCategory.versions.length, 'versions');
+                              setSelectedCategory(latestCategory);
+                            } else {
+                              console.log('[Category Click] Category not found in currentCategories, using clicked category');
+                              setSelectedCategory(category);
+                            }
+                          }}
+                        >
+                          <Plus className="-right-[12.5px] -bottom-[12.5px] absolute z-20 size-6 text-white/20 hidden md:block pointer-events-none" strokeWidth={1} />
+                          <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:32px_32px] [mask-image:radial-gradient(ellipse_50%_50%_at_50%_50%,#000_70%,transparent_100%)] z-10 pointer-events-none"></div>
                           
-                          {/* Inner card */}
-                          <motion.div
-                            className="group/vcard relative overflow-hidden rounded-[28px] bg-black shadow-[inset_0_2px_8px_rgba(0,0,0,0.8),0_0_0_1px_rgba(255,255,255,0.05)]"
-                            whileHover={{
-                              scale: 1.02,
-                              transition: { duration: 0.1 }
+                          <img
+                            src={category.image}
+                            alt={category.name}
+                            style={{
+                              filter: hasInstalledVersion
+                                ? HEROIC_BANNER_FILTER
+                                : 'grayscale(100%) contrast(1.05) brightness(0.92)',
+                              transition: 'filter 0.35s ease, transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
+                              imageRendering: '-webkit-optimize-contrast' as React.CSSProperties['imageRendering'],
                             }}
-                            whileTap={{
-                              scale: 0.98,
-                              transition: { duration: 0.1 }
+                            className="absolute inset-0 w-full h-full object-cover object-center transition-[filter,transform] duration-300 group-hover:scale-[1.04]"
+                            onMouseEnter={(e) => {
+                              if (hasInstalledVersion) {
+                                e.currentTarget.style.filter =
+                                  'contrast(1.1) saturate(1.2) brightness(1.08)';
+                              }
                             }}
-                          >
-                            <div className="relative h-48">
-                              {/* Diagonal line texture */}
-                              <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:32px_32px] [mask-image:radial-gradient(ellipse_50%_50%_at_50%_50%,#000_70%,transparent_100%)] z-10"></div>
-                              
-                              <img
-                                src={category.image}
-                                alt={category.name}
+                            onMouseLeave={(e) => {
+                              e.currentTarget.style.filter = hasInstalledVersion
+                                ? HEROIC_BANNER_FILTER
+                                : 'grayscale(100%) contrast(1.05) brightness(0.92)';
+                            }}
+                          />
+                          {hasInstalledVersion && installedCount > 0 && (
+                            <div className="absolute top-0 right-4 z-30 pointer-events-none">
+                              <div
+                                className="relative px-3 py-4"
                                 style={{
-                                  // Heroic card punch on installed art; muted grayscale when not installed
-                                  filter: hasInstalledVersion
-                                    ? HEROIC_BANNER_FILTER
-                                    : 'grayscale(100%) contrast(1.05) brightness(0.92)',
-                                  transition: 'filter 0.35s ease, transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
-                                  imageRendering: '-webkit-optimize-contrast' as CSSProperties['imageRendering'],
+                                  ...installedRibbonStyle,
+                                  clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 85%, 0 100%)'
                                 }}
-                                className="w-full h-full object-cover object-center transition-[filter,transform] duration-300 group-hover/vcard:scale-[1.04]"
-                                onMouseEnter={(e) => {
-                                  if (hasInstalledVersion) {
-                                    e.currentTarget.style.filter =
-                                      'contrast(1.1) saturate(1.2) brightness(1.08)';
-                                  }
-                                }}
-                                onMouseLeave={(e) => {
-                                  e.currentTarget.style.filter = hasInstalledVersion
-                                    ? HEROIC_BANNER_FILTER
-                                    : 'grayscale(100%) contrast(1.05) brightness(0.92)';
-                                }}
-                              />
-                              {hasInstalledVersion && installedCount > 0 && (
-                                <div className="absolute top-0 right-6 z-30">
-                                  {/* Vertical ribbon tag */}
-                                  <div
-                                    className="relative px-3 py-4"
-                                    style={{
-                                      ...installedRibbonStyle,
-                                      clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 85%, 0 100%)'
-                                    }}
-                                  >
-                                    <div className="flex flex-col items-center justify-center text-white">
-                                      <span className="text-2xl font-bold" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>{installedCount}</span>
-                                    </div>
-                                  </div>
+                              >
+                                <div className="flex flex-col items-center justify-center text-white">
+                                  <span className="text-2xl font-bold" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>{installedCount}</span>
                                 </div>
-                              )}
-                              {/* Big centered text */}
-                              <div className="absolute inset-0 flex items-center justify-center bg-black/30 z-20">
-                                <h3 className={`text-white text-7xl md:text-8xl lg:text-9xl font-bold tracking-wide drop-shadow-lg`}>
-                                  {category.name
-                                    .split(' Official')[0]
-                                    .split(' [')[0]
-                                    .split(':')[0]
-                                    .split(' -')[0]
-                                    .split(' |')[0]
-                                    .trim()}
-                                </h3>
                               </div>
                             </div>
-                          </motion.div>
+                          )}
+                          <div className="absolute inset-0 flex items-center justify-center bg-black/30 z-20 pointer-events-none">
+                            <h3 className={`text-white text-8xl lg:text-9xl font-bold tracking-wide drop-shadow-lg`}>
+                              {category.name
+                                .split(' Official')[0]
+                                .split(' [')[0]
+                                .split(':')[0]
+                                .split(' -')[0]
+                                .split(' |')[0]
+                                .trim()}
+                            </h3>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                    
+                    <div className="-translate-x-1/2 -bottom-px pointer-events-none absolute left-1/2 w-screen border-b border-white/10" />
+                  </div>
                 </>
               )}
                 </div>
@@ -9431,33 +9393,7 @@ export default function Launcher() {
           </div>
         )}
 
-        {/* Dot Pagination */}
-        {(skinsActiveTab === 'skins' || skinsActiveTab === 'capes') && (
-          <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2">
-            {/* Generate dots with grouped chunking window */}
-            {(() => {
-              const totalPages = skinsActiveTab === 'capes' ? CAPE_TOTAL_PAGES : 10;
-              const start = Math.floor(currentPage / 3) * 3;
-              const visiblePages = Array.from({ length: totalPages }).map((_, i) => i).filter(i => i >= start && i < start + 3);
-              
-              return (
-                <>
-                  {visiblePages.map((pageIndex) => (
-                    <button
-                      key={pageIndex}
-                      onClick={() => setCurrentPage(pageIndex)}
-                      className={`transition-all duration-300 ${
-                        currentPage === pageIndex
-                          ? 'w-8 h-3 bg-white rounded-full'
-                          : 'w-3 h-3 bg-white/40 hover:bg-white/60 rounded-full'
-                      }`}
-                    />
-                  ))}
-                </>
-              );
-            })()}
-          </div>
-        )}
+
         
         {/* Category Buttons Overlay - Above Everything */}
         <div className="absolute top-2 left-1/2 -translate-x-1/2 z-50">
@@ -9516,7 +9452,7 @@ export default function Launcher() {
 
         {/* Main Content - Full Width with Overlay Buttons */}
         <div className="flex-1 relative z-20">
-          {(skinsActiveTab === 'skins' || skinsActiveTab === 'capes') && (
+          {skinsActiveTab === 'skins' && (
             <>
               {/* W (Backward/Left) Button */}
               <button 
@@ -9543,9 +9479,21 @@ export default function Launcher() {
           {skinsActiveTab === 'skins' && (
             <div className="h-full flex items-center justify-center p-8">
               <div className="max-w-6xl w-full">
-                <div className="text-center mb-8">
-                  <h2 className="text-3xl font-bold text-white mb-2 tracking-wide" style={{ fontFamily: "'Panchang', sans-serif" }}>CHOOSE YOUR SKIN</h2>
-                  <p className="text-zinc-400">Select a skin to customize your appearance</p>
+                <div className="text-center mb-10">
+                  <h2
+                    className="text-5xl md:text-6xl font-extralight text-white tracking-wider leading-none mb-3"
+                    style={{
+                      fontFamily: "'ClashDisplay', sans-serif",
+                      textShadow: '0 0 40px rgba(255,255,255,0.12), 0 2px 24px rgba(0,0,0,0.55)',
+                      letterSpacing: '0.08em',
+                      fontWeight: 200,
+                    }}
+                  >
+                    Skins
+                    <span className="block md:inline md:ml-3 bg-gradient-to-r from-white via-amber-100 to-white/70 bg-clip-text text-transparent font-extralight">
+                      only
+                    </span>
+                  </h2>
                 </div>
                 
                 <SkinGallery 
@@ -9553,102 +9501,41 @@ export default function Launcher() {
                   onRemoveSkin={handleRemoveSkin}
                   selectedSkinUsername={activeAccount?.skin_username ?? null}
                   currentPage={currentPage}
+                  setCurrentPage={setCurrentPage}
+                  totalPages={10}
                 />
               </div>
             </div>
           )}
           
           {skinsActiveTab === 'capes' && (
-            <div className="h-full flex items-center justify-center p-8">
-              <div className="max-w-6xl w-full">
-                <div className="text-center mb-8">
-                  <h2 className="text-3xl font-bold text-white mb-2 tracking-wide" style={{ fontFamily: "'Panchang', sans-serif" }}>CHOOSE YOUR CAPE</h2>
-                  <p className="text-zinc-400">Select a cape to customize your appearance</p>
-                </div>
-                
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                  {/* Show capes based on current page - 4 capes per page */}
-                  {DISPLAY_CAPE_OPTIONS.map((cape, index) => {
-                    const startIndex = currentPage * CAPES_PER_PAGE;
-                    const endIndex = startIndex + CAPES_PER_PAGE;
-                    
-                    // Only show capes for current page
-                    if (index < startIndex || index >= endIndex) return null;
-                    
-                    return (
-                      <div
-                        key={`cape-${cape.index}`}
-                        onClick={async () => {
-                          // Play audio instantly for 2 seconds
-                          const applyAudio = new Audio('/skin_applied.mp3');
-                          applyAudio.play().catch(e => console.error("Audio play failed:", e));
-                          setTimeout(() => {
-                            applyAudio.pause();
-                            applyAudio.currentTime = 0;
-                          }, 2000);
-                          
-                          setSelectedCapeIndex(cape.index);
-                          // Auto-apply cape immediately. Saving the selection only
-                          // writes selected_cape.json, so no account is required.
-                          try {
-                            const { invoke } = await import('@tauri-apps/api/core');
-                            await invoke('set_selected_cape', {
-                              capeIndex: cape.index
-                            });
-                            dynamicIsland.addState({
-                              type: 'notification',
-                              title: `${cape.name} cape applied!`,
-                              subtitle: 'Restart game to see changes',
-                              icon: <Check className="w-4 h-4" />,
-                              color: 'success',
-                              duration: 5000,
-                            });
-                          } catch (error) {
-                            console.error('Failed to apply cape:', error);
-                            dynamicIsland.addState({
-                              type: 'notification',
-                              title: 'Cape not applied',
-                              subtitle: String(error),
-                              icon: <X className="w-4 h-4" />,
-                              color: 'error',
-                              duration: 5000,
-                            });
-                          }
-                        }}
-                        className={`bg-zinc-900 rounded-lg p-4 cursor-pointer transition-all hover:bg-zinc-800 relative ${
-                          normalizedSelectedCapeIndex === cape.index ? 'ring-2 ring-white' : 'ring-2 ring-transparent'
-                        }`}
-                      >
-                        {/* White overlay when selected */}
-                        {normalizedSelectedCapeIndex === cape.index && (
-                          <div className="absolute inset-0 bg-white/50 rounded-lg pointer-events-none" />
-                        )}
-                        
-                        {/* 3D Cape Preview */}
-                        <div className="h-48 bg-zinc-800 rounded-lg mb-3 flex items-center justify-center">
-                          <CapeViewer
-                            capeUrl={cape.image}
-                            width={120}
-                            height={192}
-                            className="w-full h-full"
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                  
-                  {/* Show message when no capes on current page */}
-                  {currentPage >= CAPE_TOTAL_PAGES && (
-                    <div className="col-span-full text-center py-8">
-                      <p className="text-zinc-400">No more capes available</p>
-                      <p className="text-zinc-500 text-sm mt-2">Go back to previous pages to see all available capes</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+            <CapeGallery
+              capes={DISPLAY_CAPE_OPTIONS}
+              selectedCapeIndex={normalizedSelectedCapeIndex}
+              onSelectCape={async (index) => {
+                setSelectedCapeIndex(index);
+                try {
+                  const { invoke } = await import("@tauri-apps/api/core");
+                  await invoke("set_selected_cape", { capeIndex: index });
+                } catch (error) {
+                  console.error("Failed to apply cape:", error);
+                  dynamicIsland.addState({
+                    type: "notification",
+                    title: "Cape not applied",
+                    subtitle: String(error),
+                    icon: <X className="w-4 h-4" />,
+                    color: "error",
+                    duration: 5000,
+                  });
+                }
+              }}
+              activeWKey={activeWKey}
+              activeSKey={activeSKey}
+              currentPage={currentPage}
+              setCurrentPage={setCurrentPage}
+              totalPages={CAPE_TOTAL_PAGES}
+            />
           )}
-          
           {skinsActiveTab === 'custom-skins' && (
             <div className="h-full flex items-center justify-center p-8">
               <div className="max-w-6xl w-full">
@@ -10133,28 +10020,19 @@ export default function Launcher() {
             
             {/* Pagination Layer - Achievement Style Capsule with Dots */}
             {!isLoadingMiscModpacks && miscModpackTotalHits > 3 && (
-              <div className="flex flex-col items-center gap-2.5 mt-2 pb-0">
-                <div className="flex items-center justify-center gap-2">
-                  {getVisiblePageIndices(miscModpackPage - 1, miscModpackPageCount).map((pageIndex) => (
-                    <button
-                      key={`misc-modpack-page-${pageIndex}`}
-                      onClick={() => navigateMiscModpackPage(pageIndex + 1)}
-                      className={`transition-all ${
-                        miscModpackPage - 1 === pageIndex
-                          ? 'w-16 h-2 bg-white shadow-lg'
-                          : 'w-2 h-2 bg-white/50 hover:bg-white/70 shadow-md'
-                      } rounded-full`}
-                      aria-label={`Go to modpack page ${pageIndex + 1}`}
-                    />
-                  ))}
-                </div>
-                <div className="text-[10px] uppercase tracking-[0.22em] text-white/28">
-                  Page {miscModpackPage} of {miscModpackPageCount}
-                </div>
-                <div className="flex items-center gap-1.5 text-[9px] uppercase tracking-[0.18em] text-white/18">
-                  <Mouse className="h-3 w-3 text-white/22" />
-                  <span>Scroll to change page</span>
-                </div>
+              <div className="flex items-center justify-center gap-2 mt-4 pb-0">
+                {getVisiblePageIndices(miscModpackPage - 1, miscModpackPageCount).map((pageIndex) => (
+                  <button
+                    key={`misc-modpack-page-${pageIndex}`}
+                    onClick={() => navigateMiscModpackPage(pageIndex + 1)}
+                    className={`h-[3px] rounded-full transition-all duration-200 ${
+                      miscModpackPage - 1 === pageIndex
+                        ? 'w-8 bg-white shadow-[0_0_10px_rgba(255,255,255,0.6)]'
+                        : 'w-4 bg-white/40 hover:bg-white/60'
+                    }`}
+                    aria-label={`Go to modpack page ${pageIndex + 1}`}
+                  />
+                ))}
               </div>
             )}
           </div>
@@ -11003,164 +10881,13 @@ export default function Launcher() {
                 </div>
               )}
               {activeTab === "servers" && (
-                <div 
-                  className="flex-1 relative overflow-hidden"
-                  style={{
-                    backgroundImage: 'url(/misc.jpg)',
-                    backgroundSize: 'cover',
-                    backgroundPosition: 'center',
-                    backgroundRepeat: 'no-repeat',
-                  }}
-                >
-                  {/* Red Hue Overlay for Cursors */}
-                  <div 
-                    className={`absolute inset-0 bg-red-600/40 mix-blend-color pointer-events-none transition-opacity duration-500 ${miscStoreCategory === 'cursors' ? 'opacity-100' : 'opacity-0'}`} 
-                    style={{ zIndex: 10 }} 
+                <div className="flex-1 relative overflow-hidden">
+                  <CursorGallery 
+                    equippedCursor={equippedCursor} 
+                    setEquippedCursor={setEquippedCursor} 
+                    activeWKey={activeWKey} 
+                    activeSKey={activeSKey} 
                   />
-                  
-                  {/* Header fade overlay - BIGGER */}
-                  <div 
-                    className="absolute top-0 left-0 right-0 h-64 pointer-events-none"
-                    style={{
-                      background: 'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) 10%, rgba(0,0,0,0.9) 20%, rgba(0,0,0,0.8) 30%, rgba(0,0,0,0.7) 40%, rgba(0,0,0,0.5) 50%, rgba(0,0,0,0.3) 60%, rgba(0,0,0,0.15) 70%, rgba(0,0,0,0.05) 80%, transparent 100%)',
-                      zIndex: 40
-                    }}
-                  />
-                  
-                  {/* Header Title - OVERLAY on top of fade */}
-                  <div className="absolute top-0 left-0 right-0 pt-12 pb-4 pointer-events-none" style={{ zIndex: 60 }}>
-                    <div className="max-w-7xl mx-auto px-8">
-                      <div className="text-center">
-                        <h1 className="text-6xl font-bold text-white tracking-tight" style={{ fontFamily: "'Panchang', sans-serif" }}>
-                          CURSORS
-                        </h1>
-                      </div>
-                    </div>
-                  </div>
-                  
-                  <div className="absolute inset-x-0 bottom-0 top-[200px] overflow-y-auto p-8 pointer-events-auto" style={{ zIndex: 50 }}>
-                    <div className="relative max-w-7xl mx-auto w-full group">
-                      
-                      {(() => {
-                        const ALL_CURSORS = [
-                          { id: 1, color: '#98f576', cursor1: '/netherite-frame-0.png', cursor2: null },
-                          { id: 2, color: '#f576a3', cursor1: '/jujutsu-cursor.png', cursor2: '/jujutsu-pointer.png' },
-                          { id: 3, color: '#76b5f5', cursor1: '/demon-slayer-cursor.png', cursor2: '/demon-slayer-pointer.png' },
-                          { id: 4, color: '#ffc745', cursor1: '/fifa-cursor.png', cursor2: '/fifa-pointer.png' },
-                          { id: 5, color: '#a9a3b8', cursor1: '/hollow-knight-cursor.png', cursor2: '/hollow-knight-pointer.png' },
-                          { id: 6, color: '#f576e2', cursor1: '/preppy-pink-cursor.png', cursor2: '/preppy-pink-pointer.png' },
-                          { id: 7, color: '#c0c0c0', cursor1: '/chrome-hearts-cursor.png', cursor2: '/chrome-hearts-pointer.png' },
-                          { id: 8, color: '#f5d76e', cursor1: null, cursor2: '/ronaldo-pointer.png' },
-                          { id: 9, color: '#a02c2c', cursor1: '/dungeons-heartstealer-cursor.png', cursor2: '/dungeons-heartstealer-pointer.png' },
-                          { id: 10, color: '#3a8c4a', cursor1: '/dungeons-sabrewing-cursor.png', cursor2: '/dungeons-sabrewing-pointer.png' },
-                          { id: 11, color: '#dc143c', cursor1: '/murasama-cursor.png', cursor2: '/murasama-pointer.png' },
-                          { id: 12, color: '#e8b3ff', cursor1: '/silksong-cursor.png', cursor2: '/silksong-pointer.png' },
-                          { id: 13, color: '#ff4d6d', cursor1: '/among-us-cursor.png', cursor2: '/among-us-pointer.png' },
-                          { id: 14, color: '#ef0107', cursor1: '/arsenal-cursor.png', cursor2: '/arsenal-pointer.png' },
-                          { id: 15, color: '#7fffd4', cursor1: '/plesiosaur-cursor.png', cursor2: '/plesiosaur-pointer.png' },
-                          { id: 16, color: '#ffb6c1', cursor1: '/hello-kitty-cursor.png', cursor2: '/hello-kitty-pointer.png' },
-                          { id: 17, color: '#ff69b4', cursor1: '/kson-cursor.png', cursor2: '/kson-pointer.png' },
-                          { id: 18, color: '#9b30ff', cursor1: '/magic-crystals-cursor.png', cursor2: '/magic-crystals-pointer.png' },
-                          { id: 19, color: '#da291c', cursor1: '/man-utd-cursor.png', cursor2: '/man-utd-pointer.png' },
-                          { id: 20, color: '#ffc0cb', cursor1: '/lolita-cursor.png', cursor2: '/lolita-pointer.png' },
-                          { id: 21, color: '#ff77ff', cursor1: '/pink-transformer-cursor.png', cursor2: '/pink-transformer-pointer.png' },
-                          { id: 22, color: '#fcbf00', cursor1: '/real-madrid-cursor.png', cursor2: '/real-madrid-pointer.png' },
-                          { id: 23, color: '#1e90ff', cursor1: '/ronaldinho-cursor.png', cursor2: '/ronaldinho-pointer.png' }
-                        ];
-                        const CURSORS_PER_PAGE = 3;
-                        const totalPages = Math.ceil(ALL_CURSORS.length / CURSORS_PER_PAGE);
-                        const paginatedCursors = ALL_CURSORS.slice(cursorPage * CURSORS_PER_PAGE, (cursorPage + 1) * CURSORS_PER_PAGE);
-                        
-                        return (
-                          <div className="flex flex-col items-center w-full relative">
-                            <div className="flex flex-row items-center justify-center w-full px-4 gap-4 relative">
-                              {/* W (Forward/Left) Button */}
-                              <button 
-                                onClick={() => setCursorPage(prev => Math.max(0, prev - 1))}
-                                onWheelCapture={handleCursorWheel}
-                                className={`absolute left-8 top-[58%] -translate-y-1/2 z-[100] p-4 transition-all duration-150 shrink-0 ${activeWKey ? 'scale-95 brightness-75' : 'hover:scale-110 active:scale-95'}`}
-                              >
-                                <img src="/Wkeu.png" alt="W Key Forward" className="w-40 h-40 drop-shadow-2xl object-contain" />
-                              </button>
-
-                              <div 
-                                className="flex justify-center gap-6 overflow-x-auto snap-x hide-scrollbar px-4 py-4 w-full max-w-[900px]" 
-                              style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-                              onWheelCapture={handleCursorWheel}
-                            >
-                              {paginatedCursors.map((cursor) => (
-                                <div 
-                                  key={cursor.id} 
-                                  onClick={() => {
-                                    setEquippedCursor(cursor.id);
-                                    localStorage.setItem('dragon_equipped_cursor', cursor.id.toString());
-                                    new Audio('/select.mp3').play();
-                                  }}
-                                  className={`snap-center shrink-0 rounded-[1.5rem] p-2 flex flex-col w-[280px] text-black border-2 transition-all duration-500 ease-out cursor-pointer hover:scale-105 shadow-2xl ${
-                                    equippedCursor === cursor.id 
-                                      ? 'bg-black border-black shadow-[0_0_30px_rgba(0,0,0,0.6)]' 
-                                      : 'bg-white border-black/5'
-                                  }`}
-                                >
-                                  {/* Top Section */}
-                                  <div 
-                                    className="relative p-8 flex items-center justify-center min-h-[200px]" 
-                                    style={{ 
-                                      backgroundColor: equippedCursor === cursor.id ? '#000000' : cursor.color, 
-                                      backgroundImage: 'url(/background-1.svg)', 
-                                      backgroundSize: 'cover', 
-                                      backgroundPosition: 'center', 
-                                      backgroundBlendMode: 'overlay', 
-                                      borderRadius: '1.25rem'
-                                    }}
-                                  >
-                                    {/* Cursor Previews Side by Side */}
-                                    <div className="flex items-center justify-center gap-6">
-                                      {cursor.cursor1 && <img src={cursor.cursor1} alt="Cursor 1" className="w-24 h-24 object-contain drop-shadow-lg hover:scale-110 transition-transform duration-300" />}
-                                      {cursor.cursor2 && <img src={cursor.cursor2} alt="Cursor 2" className="w-24 h-24 object-contain drop-shadow-lg hover:scale-110 transition-transform duration-300" />}
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                              </div>
-
-                              {/* S (Backward/Right) Button */}
-                              <button 
-                                onClick={() => setCursorPage(prev => Math.min(7, prev + 1))}
-                                onWheelCapture={handleCursorWheel}
-                                className={`absolute right-8 top-[58%] -translate-y-1/2 z-[100] p-4 transition-all duration-150 shrink-0 ${activeSKey ? 'scale-95 brightness-75' : 'hover:scale-110 active:scale-95'}`}
-                              >
-                                <img src="/Skeu.png" alt="S Key Backward" className="w-40 h-40 drop-shadow-2xl object-contain" />
-                              </button>
-                            </div>
-
-                            {/* Dot Pagination */}
-                            {totalPages > 1 && (
-                              <div className="flex items-center gap-2 mt-6">
-                                {Array.from({ length: totalPages })
-                                  .map((_, i) => i)
-                                  .filter(i => {
-                                    const start = Math.floor(cursorPage / 3) * 3;
-                                    return i >= start && i < start + 3;
-                                  })
-                                  .map((i) => (
-                                  <button
-                                    key={i}
-                                    onClick={() => setCursorPage(i)}
-                                    className={`transition-all duration-300 ${
-                                      cursorPage === i
-                                        ? 'w-8 h-3 bg-white rounded-full'
-                                        : 'w-3 h-3 bg-white/40 hover:bg-white/60 rounded-full'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  </div>
                 </div>
               )}
               {activeTab === "news" && renderNews()}
@@ -11183,165 +10910,14 @@ export default function Launcher() {
                 {activeTab === "partner" && renderPartner()}
                 {activeTab === "friends" && renderFriends()}
                 {activeTab === "servers" && (
-                  <div 
-                    className="flex-1 relative overflow-hidden"
-                    style={{
-                      backgroundImage: 'url(/misc.jpg)',
-                      backgroundSize: 'cover',
-                      backgroundPosition: 'center',
-                      backgroundRepeat: 'no-repeat',
-                    }}
-                  >
-                    {/* Red Hue Overlay for Cursors */}
-                    <div 
-                      className={`absolute inset-0 bg-red-600/40 mix-blend-color pointer-events-none transition-opacity duration-500 ${miscStoreCategory === 'cursors' ? 'opacity-100' : 'opacity-0'}`} 
-                      style={{ zIndex: 10 }} 
+                  <div className="flex-1 relative overflow-hidden">
+                    <CursorGallery 
+                      equippedCursor={equippedCursor} 
+                      setEquippedCursor={setEquippedCursor} 
+                      activeWKey={activeWKey} 
+                      activeSKey={activeSKey} 
                     />
-                    
-                    {/* Header fade overlay - BIGGER */}
-                    <div 
-                      className="absolute top-0 left-0 right-0 h-64 pointer-events-none"
-                      style={{
-                        background: 'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) 10%, rgba(0,0,0,0.9) 20%, rgba(0,0,0,0.8) 30%, rgba(0,0,0,0.7) 40%, rgba(0,0,0,0.5) 50%, rgba(0,0,0,0.3) 60%, rgba(0,0,0,0.15) 70%, rgba(0,0,0,0.05) 80%, transparent 100%)',
-                        zIndex: 40
-                      }}
-                    />
-                    
-                    {/* Header Title - OVERLAY on top of fade */}
-                    <div className="absolute top-0 left-0 right-0 pt-12 pb-4 pointer-events-none" style={{ zIndex: 60 }}>
-                      <div className="max-w-7xl mx-auto px-8">
-                        <div className="text-center">
-                          <h1 className="text-6xl font-bold text-white tracking-tight" style={{ fontFamily: "'Panchang', sans-serif" }}>
-                            CURSORS
-                          </h1>
-                        </div>
-                      </div>
-                    </div>
-                  
-                  <div className="absolute inset-x-0 bottom-0 top-[200px] overflow-y-auto p-8 pointer-events-auto" style={{ zIndex: 50 }}>
-                    <div className="relative max-w-7xl mx-auto w-full group">
-                      
-                      {(() => {
-                        const ALL_CURSORS = [
-                          { id: 1, color: '#98f576', cursor1: '/netherite-frame-0.png', cursor2: null },
-                          { id: 2, color: '#f576a3', cursor1: '/jujutsu-cursor.png', cursor2: '/jujutsu-pointer.png' },
-                          { id: 3, color: '#76b5f5', cursor1: '/demon-slayer-cursor.png', cursor2: '/demon-slayer-pointer.png' },
-                          { id: 4, color: '#ffc745', cursor1: '/fifa-cursor.png', cursor2: '/fifa-pointer.png' },
-                          { id: 5, color: '#a9a3b8', cursor1: '/hollow-knight-cursor.png', cursor2: '/hollow-knight-pointer.png' },
-                          { id: 6, color: '#f576e2', cursor1: '/preppy-pink-cursor.png', cursor2: '/preppy-pink-pointer.png' },
-                          { id: 7, color: '#c0c0c0', cursor1: '/chrome-hearts-cursor.png', cursor2: '/chrome-hearts-pointer.png' },
-                          { id: 8, color: '#f5d76e', cursor1: null, cursor2: '/ronaldo-pointer.png' },
-                          { id: 9, color: '#a02c2c', cursor1: '/dungeons-heartstealer-cursor.png', cursor2: '/dungeons-heartstealer-pointer.png' },
-                          { id: 10, color: '#3a8c4a', cursor1: '/dungeons-sabrewing-cursor.png', cursor2: '/dungeons-sabrewing-pointer.png' },
-                          { id: 11, color: '#dc143c', cursor1: '/murasama-cursor.png', cursor2: '/murasama-pointer.png' },
-                          { id: 12, color: '#e8b3ff', cursor1: '/silksong-cursor.png', cursor2: '/silksong-pointer.png' },
-                          { id: 13, color: '#ff4d6d', cursor1: '/among-us-cursor.png', cursor2: '/among-us-pointer.png' },
-                          { id: 14, color: '#ef0107', cursor1: '/arsenal-cursor.png', cursor2: '/arsenal-pointer.png' },
-                          { id: 15, color: '#7fffd4', cursor1: '/plesiosaur-cursor.png', cursor2: '/plesiosaur-pointer.png' },
-                          { id: 16, color: '#ffb6c1', cursor1: '/hello-kitty-cursor.png', cursor2: '/hello-kitty-pointer.png' },
-                          { id: 17, color: '#ff69b4', cursor1: '/kson-cursor.png', cursor2: '/kson-pointer.png' },
-                          { id: 18, color: '#9b30ff', cursor1: '/magic-crystals-cursor.png', cursor2: '/magic-crystals-pointer.png' },
-                          { id: 19, color: '#da291c', cursor1: '/man-utd-cursor.png', cursor2: '/man-utd-pointer.png' },
-                          { id: 20, color: '#ffc0cb', cursor1: '/lolita-cursor.png', cursor2: '/lolita-pointer.png' },
-                          { id: 21, color: '#ff77ff', cursor1: '/pink-transformer-cursor.png', cursor2: '/pink-transformer-pointer.png' },
-                          { id: 22, color: '#fcbf00', cursor1: '/real-madrid-cursor.png', cursor2: '/real-madrid-pointer.png' },
-                          { id: 23, color: '#1e90ff', cursor1: '/ronaldinho-cursor.png', cursor2: '/ronaldinho-pointer.png' }
-                        ];
-                        const CURSORS_PER_PAGE = 3;
-                        const totalPages = Math.ceil(ALL_CURSORS.length / CURSORS_PER_PAGE);
-                        const paginatedCursors = ALL_CURSORS.slice(cursorPage * CURSORS_PER_PAGE, (cursorPage + 1) * CURSORS_PER_PAGE);
-                        
-                        return (
-                          <div className="flex flex-col items-center w-full relative">
-                            <div className="flex flex-row items-center justify-center w-full px-4 gap-4 relative">
-                              {/* W (Forward/Left) Button */}
-                              <button 
-                                onClick={() => setCursorPage(prev => Math.max(0, prev - 1))}
-                                onWheelCapture={handleCursorWheel}
-                                className={`absolute left-8 top-[58%] -translate-y-1/2 z-[100] p-4 transition-all duration-150 shrink-0 ${activeWKey ? 'scale-95 brightness-75' : 'hover:scale-110 active:scale-95'}`}
-                              >
-                                <img src="/Wkeu.png" alt="W Key Forward" className="w-40 h-40 drop-shadow-2xl object-contain" />
-                              </button>
-
-                              <div 
-                                className="flex justify-center gap-6 overflow-x-auto snap-x hide-scrollbar px-4 py-4 w-full max-w-[900px]" 
-                              style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-                              onWheelCapture={handleCursorWheel}
-                            >
-                              {paginatedCursors.map((cursor) => (
-                                <div 
-                                  key={cursor.id} 
-                                  onClick={() => {
-                                    setEquippedCursor(cursor.id);
-                                    localStorage.setItem('dragon_equipped_cursor', cursor.id.toString());
-                                    new Audio('/select.mp3').play();
-                                  }}
-                                  className={`snap-center shrink-0 rounded-[1.5rem] p-2 flex flex-col w-[280px] text-black border-2 transition-all duration-500 ease-out cursor-pointer hover:scale-105 shadow-2xl ${
-                                    equippedCursor === cursor.id 
-                                      ? 'bg-black border-black shadow-[0_0_30px_rgba(0,0,0,0.6)]' 
-                                      : 'bg-white border-black/5'
-                                  }`}
-                                >
-                                  {/* Top Section */}
-                                  <div 
-                                    className="relative p-8 flex items-center justify-center min-h-[200px]" 
-                                    style={{ 
-                                      backgroundColor: equippedCursor === cursor.id ? '#000000' : cursor.color, 
-                                      backgroundImage: 'url(/background-1.svg)', 
-                                      backgroundSize: 'cover', 
-                                      backgroundPosition: 'center', 
-                                      backgroundBlendMode: 'overlay', 
-                                      borderRadius: '1.25rem'
-                                    }}
-                                  >
-                                    {/* Cursor Previews Side by Side */}
-                                    <div className="flex items-center justify-center gap-6">
-                                      {cursor.cursor1 && <img src={cursor.cursor1} alt="Cursor 1" className="w-24 h-24 object-contain drop-shadow-lg hover:scale-110 transition-transform duration-300" />}
-                                      {cursor.cursor2 && <img src={cursor.cursor2} alt="Cursor 2" className="w-24 h-24 object-contain drop-shadow-lg hover:scale-110 transition-transform duration-300" />}
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                              </div>
-
-                              {/* S (Backward/Right) Button */}
-                              <button 
-                                onClick={() => setCursorPage(prev => Math.min(7, prev + 1))}
-                                onWheelCapture={handleCursorWheel}
-                                className={`absolute right-8 top-[58%] -translate-y-1/2 z-[100] p-4 transition-all duration-150 shrink-0 ${activeSKey ? 'scale-95 brightness-75' : 'hover:scale-110 active:scale-95'}`}
-                              >
-                                <img src="/Skeu.png" alt="S Key Backward" className="w-40 h-40 drop-shadow-2xl object-contain" />
-                              </button>
-                            </div>
-
-                            {/* Dot Pagination */}
-                            {totalPages > 1 && (
-                              <div className="flex items-center gap-2 mt-6">
-                                {Array.from({ length: totalPages })
-                                  .map((_, i) => i)
-                                  .filter(i => {
-                                    const start = Math.floor(cursorPage / 3) * 3;
-                                    return i >= start && i < start + 3;
-                                  })
-                                  .map((i) => (
-                                  <button
-                                    key={i}
-                                    onClick={() => setCursorPage(i)}
-                                    className={`transition-all duration-300 ${
-                                      cursorPage === i
-                                        ? 'w-8 h-3 bg-white rounded-full'
-                                        : 'w-3 h-3 bg-white/40 hover:bg-white/60 rounded-full'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
                   </div>
-                </div>
                 )}
                 {activeTab === "news" && renderNews()}
                 {activeTab === "store" && renderStore()}

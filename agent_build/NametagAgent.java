@@ -52,6 +52,7 @@ public final class NametagAgent {
      *  asset; the launcher passes its file through CUSTOM_PATH_PROPERTY. */
     static final String CUSTOM_ID = "custom";
     static final String CUSTOM_PATH_PROPERTY = "trapgaint.nametag.custom";
+    static final String SCALE_PROPERTY = "trapgaint.nametag.scale";
     /** The launcher normalizes uploads to a few KB, so anything near this is
      *  already a stale or hand-edited file rather than a real glyph. */
     private static final long MAX_CUSTOM_ICON_BYTES = 2L * 1024 * 1024;
@@ -426,11 +427,32 @@ public final class NametagAgent {
         if (array < 0) return null;
         int next = array + 1;
         while (next < json.length() && Character.isWhitespace(json.charAt(next))) next++;
+        float scale = nametagScale();
+        int height = Math.min(9, Math.max(1, Math.round(8.0F * scale)));
+        int ascent = Math.min(height, Math.max(1, Math.round(7.0F * scale)));
         String provider = "{\"type\":\"bitmap\",\"file\":\"minecraft:font/"
-            + PACK_NAME + ".png\",\"ascent\":7,\"height\":8,\"chars\":[\"\\uE000\"]}";
+            + PACK_NAME + ".png\",\"ascent\":" + ascent + ",\"height\":" + height
+            + ",\"chars\":[\"\\uE000\"]}";
         return json.substring(0, array + 1) + provider
             + (next < json.length() && json.charAt(next) == ']' ? "" : ",")
             + json.substring(array + 1);
+    }
+
+    private static float nametagScale() {
+        try {
+            int percent = Integer.parseInt(System.getProperty(SCALE_PROPERTY, "100").trim());
+            percent = Math.max(20, Math.min(150, percent));
+            // The UI's upper range must be visible in game, but applying 150%
+            // literally would turn the normal 8px bitmap glyph into 12px and
+            // draw it outside vanilla's y=-1..8 nametag background. Compress
+            // only the enlargement range: 150% becomes 112.5% (9px), the
+            // largest line box fully enclosed by that strip. Shrinks stay exact.
+            float safePercent = percent <= 100
+                ? percent : 100.0F + (percent - 100) * 0.25F;
+            return safePercent / 100.0F;
+        } catch (Throwable ignored) {
+            return 1.0F;
+        }
     }
 
     private static byte[] readSystemResource(String path) throws Exception {
@@ -1592,11 +1614,12 @@ public final class NametagAgent {
             }
             // Cell texels are square on screen (16 columns = 8px, 16 rows =
             // 7.99px), so fitting in texel space preserves the aspect ratio.
-            int w = CELL_EDGE, h = CELL_EDGE;
+            int targetEdge = Math.max(1, Math.min(CELL_EDGE, Math.round(CELL_EDGE * nametagScale())));
+            int w = targetEdge, h = targetEdge;
             if (src.getWidth() >= src.getHeight()) {
-                h = Math.max(1, Math.round(CELL_EDGE * (float) src.getHeight() / src.getWidth()));
+                h = Math.max(1, Math.round(targetEdge * (float) src.getHeight() / src.getWidth()));
             } else {
-                w = Math.max(1, Math.round(CELL_EDGE * (float) src.getWidth() / src.getHeight()));
+                w = Math.max(1, Math.round(targetEdge * (float) src.getWidth() / src.getHeight()));
             }
             BufferedImage page = new BufferedImage(PAGE_EDGE, PAGE_EDGE,
                 BufferedImage.TYPE_INT_ARGB);

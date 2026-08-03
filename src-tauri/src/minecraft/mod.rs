@@ -11,6 +11,7 @@ pub mod forge;
 pub mod java_manager;
 mod manifest;
 pub mod modpacks;
+pub mod optifine;
 pub mod quilt;
 pub mod state;
 
@@ -45,7 +46,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,11 +107,141 @@ const MIN_GAME_WINDOW_HEIGHT: u32 = 480;
 /// main window knows which display it is on. Zero means "not measured yet".
 static DESKTOP_WORK_AREA_WIDTH: AtomicU32 = AtomicU32::new(0);
 static DESKTOP_WORK_AREA_HEIGHT: AtomicU32 = AtomicU32::new(0);
+/// Exact process launched by TrapGaint. Keeping the PID avoids broad `pkill
+/// java`/`taskkill java.exe` calls that can terminate unrelated applications.
+static ACTIVE_GAME_PID: AtomicU32 = AtomicU32::new(0);
+/// Set by the Stop command. Spawn sites check it both before and immediately
+/// after spawning, closing the race where Stop is clicked during preparation.
+static GAME_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 const CLIENT_AGENT_PREMAIN: &str = "org.trapgaint.client.agent.ClientAgentLoader";
 const CURSOR_AGENT_PREMAIN: &str = "org.lwjgl.dragon.cursor.CursorAgentLoader";
 const NAMETAG_AGENT_PREMAIN: &str = "org.trapgaint.nametag.NametagAgentLoader";
 const PANORAMA_AGENT_PREMAIN: &str = "org.lwjgl.dragon.panorama.AgentLoader";
 const SKINS_AGENT_PREMAIN: &str = "com.dragonclient.agent.DragonSkinsAgent";
+
+pub fn prepare_game_launch() {
+    ACTIVE_GAME_PID.store(0, AtomicOrdering::SeqCst);
+    GAME_STOP_REQUESTED.store(false, AtomicOrdering::SeqCst);
+}
+
+pub fn game_stop_requested() -> bool {
+    GAME_STOP_REQUESTED.load(AtomicOrdering::SeqCst)
+}
+
+fn game_process_is_running(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        return output
+            .map(|result| String::from_utf8_lossy(&result.stdout).contains(&pid.to_string()))
+            .unwrap_or(false);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+}
+
+fn terminate_game_process(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        // The macOS app-bundle launcher is a shell pipeline, so stop its direct
+        // children first and then the tracked parent. Direct Java launches only
+        // need the parent signal; pkill simply finds no children there.
+        let _ = Command::new("pkill")
+            .args(["-TERM", "-P", &pid.to_string()])
+            .output();
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .output();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if game_process_is_running(pid) {
+            let _ = Command::new("pkill")
+                .args(["-KILL", "-P", &pid.to_string()])
+                .output();
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .output();
+        }
+    }
+}
+
+pub fn register_game_process(pid: u32) -> Result<(), String> {
+    ACTIVE_GAME_PID.store(pid, AtomicOrdering::SeqCst);
+    if GAME_STOP_REQUESTED.load(AtomicOrdering::SeqCst) {
+        if ACTIVE_GAME_PID
+            .compare_exchange(pid, 0, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
+            .is_ok()
+        {
+            terminate_game_process(pid);
+        }
+        return Err("Launch cancelled by user".to_string());
+    }
+    Ok(())
+}
+
+pub fn request_game_stop() -> bool {
+    GAME_STOP_REQUESTED.store(true, AtomicOrdering::SeqCst);
+    let pid = ACTIVE_GAME_PID.swap(0, AtomicOrdering::SeqCst);
+    if pid != 0 {
+        terminate_game_process(pid);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn tracked_game_is_running() -> bool {
+    let pid = ACTIVE_GAME_PID.load(AtomicOrdering::SeqCst);
+    if !game_process_is_running(pid) {
+        if pid != 0 {
+            let _ = ACTIVE_GAME_PID.compare_exchange(
+                pid,
+                0,
+                AtomicOrdering::SeqCst,
+                AtomicOrdering::SeqCst,
+            );
+        }
+        return false;
+    }
+    true
+}
+
+fn ensure_game_launch_not_cancelled() -> Result<(), String> {
+    if game_stop_requested() {
+        Err("Launch cancelled by user".to_string())
+    } else {
+        Ok(())
+    }
+}
 
 /// Record the usable desktop size so the game window can be sized against the
 /// display the launcher is actually running on.
@@ -219,6 +350,9 @@ pub struct LaunchOptions {
     pub is_offline: bool,
     pub skin_username: Option<String>,
     pub nametag_id: Option<String>,
+    pub nametag_scale: Option<u16>,
+    pub resolution_width: Option<u32>,
+    pub resolution_height: Option<u32>,
     pub cursor_image_base64: Option<String>,
     pub pointer_image_base64: Option<String>,
     pub cursor_agent_jar_path: Option<String>,
@@ -6025,6 +6159,23 @@ impl MinecraftLauncher {
             }
         }
 
+        // The TrapGaint Client loader gets OptiFine automatically, but only on
+        // plain vanilla runtimes: standalone OptiFine boots through launchwrapper,
+        // which cannot coexist with Fabric/Quilt's Knot or Forge's bootstrap.
+        // Every failure path inside returns None, so the game still launches
+        // (without OptiFine) when offline or when no build exists for a version.
+        let optifine_artifacts = if is_client_loader
+            && !is_fabric_runtime
+            && !is_quilt_runtime
+            && !is_forge_runtime
+        {
+            let base_mc_version = Self::extract_base_minecraft_version(&options.version_id);
+            self.prepare_optifine_for_client(&base_mc_version, &log_callback)
+                .await
+        } else {
+            None
+        };
+
         // Prepare the Client agent before the classpath string is frozen. Fabric and
         // Quilt's Knot loader only resolves injected helper classes from declared
         // classpath entries; -javaagent alone is not enough for those runtimes.
@@ -6223,6 +6374,16 @@ impl MinecraftLauncher {
             }
         }
 
+        if let Some(ref artifacts) = optifine_artifacts {
+            // OptiFine's patched classes must shadow the vanilla jar, so both it
+            // and its launchwrapper go to the front of the classpath.
+            let optifine_cp = artifacts.optifine_jar.to_string_lossy().to_string();
+            let wrapper_cp = artifacts.launchwrapper_jar.to_string_lossy().to_string();
+            classpath.retain(|entry| entry != &optifine_cp && entry != &wrapper_cp);
+            classpath.insert(0, wrapper_cp);
+            classpath.insert(0, optifine_cp);
+        }
+
         // Build classpath string AFTER all libraries are added
         // Use platform-specific classpath separator
         #[cfg(target_os = "windows")]
@@ -6237,7 +6398,12 @@ impl MinecraftLauncher {
 
         // Get main class - for inherited versions, check intermediate parent first (e.g., Fabric)
         // then fall back to grandparent (vanilla). This handles Lapetus -> Fabric -> Vanilla chain.
-        let main_class = version_json["mainClass"]
+        // With OptiFine active the game instead boots through launchwrapper, whose
+        // OptiFineTweaker chains into the vanilla main class by itself.
+        let main_class = if optifine_artifacts.is_some() {
+            optifine::OPTIFINE_MAIN_CLASS
+        } else {
+            version_json["mainClass"]
             .as_str()
             .or_else(|| {
                 // Try intermediate parent (Fabric) first - this has the modded main class
@@ -6255,7 +6421,8 @@ impl MinecraftLauncher {
                     None
                 }
             })
-            .ok_or("Could not find main class")?;
+            .ok_or("Could not find main class")?
+        };
 
         // Get asset index - for modded versions, get from parent version
         let assets = if let Some(asset_index) = version_json["assets"].as_str() {
@@ -6288,6 +6455,11 @@ impl MinecraftLauncher {
             "-Dtrapgaint.nametag.id={}",
             custom_nametag::agent_nametag_id(&selected_nametag_id)
         ));
+        // Preserve the complete UI choice. The agent maps the 100%-150% range
+        // into the small amount of extra vertical room inside Minecraft's
+        // normal nametag background, so the icon grows without leaving it.
+        let nametag_scale = options.nametag_scale.unwrap_or(100).clamp(20, 150);
+        args.push(format!("-Dtrapgaint.nametag.scale={}", nametag_scale));
         // An uploaded glyph cannot live in the agent JARs, so the reserved custom
         // id carries the file's path instead. Passing it only when that selection
         // is active keeps a stale upload from affecting a shipped design.
@@ -6894,14 +7066,30 @@ impl MinecraftLauncher {
         // Dragon client uses standard Fabric loader - no special JVM args needed
         // (Dragon is just Fabric with UI branding)
 
-        // Core memory settings
+        // Core memory settings. The requested heap is clamped to what the
+        // machine can actually spare: a fixed -Xmx4096M on an 8 GB laptop puts
+        // the game, the launcher webview and the OS into swap, which shows up
+        // as constant in-game stutter.
+        let heap_max = Self::effective_heap_mb(options.memory_max);
+        let heap_min = options.memory_min.min(heap_max / 2).max(512);
+        if heap_max < options.memory_max {
+            log_callback(format!(
+                "[INFO] Heap clamped to {}M (requested {}M) to fit this machine's RAM",
+                heap_max, options.memory_max
+            ));
+        }
         args.extend([
-            format!("-Xmx{}M", options.memory_max),
-            format!("-Xms{}M", options.memory_min),
+            format!("-Xmx{}M", heap_max),
+            format!("-Xms{}M", heap_min),
         ]);
 
         // POTATO PC OPTIMIZATIONS - Balanced performance tuning for low-end systems
-        // These settings prioritize stability and FPS without breaking compatibility
+        // Adapted from Aikar's server flags, which assume a large heap and no frame
+        // budget. Three of them are dropped here because they stutter a client:
+        // AlwaysPreTouch (commits all of -Xms up front, the same RAM pressure the
+        // clamp above avoids), G1HeapRegionSize=16M (~128 regions on a 2G heap), and
+        // MaxTenuringThreshold=1 + SurvivorRatio=32 (promotes per-frame render
+        // garbage straight to the old gen, so it fills and triggers long mixed GCs).
         args.extend([
             // Garbage Collection - Optimized G1GC for minimal pause times
             "-XX:+UseG1GC".to_string(),
@@ -6911,18 +7099,18 @@ impl MinecraftLauncher {
             "-XX:+DisableExplicitGC".to_string(),
             "-XX:G1NewSizePercent=28".to_string(),
             "-XX:G1MaxNewSizePercent=50".to_string(),
-            "-XX:G1HeapRegionSize=16M".to_string(),
-            "-XX:G1ReservePercent=15".to_string(),
+            // Evacuation headroom: too little and a failed evacuation degrades into
+            // a full GC, the worst-case in-game freeze.
+            "-XX:G1ReservePercent=20".to_string(),
             "-XX:G1HeapWastePercent=5".to_string(),
             "-XX:G1MixedGCCountTarget=3".to_string(),
-            "-XX:InitiatingHeapOccupancyPercent=10".to_string(),
+            // 10% kept a concurrent marking cycle running almost continuously on a
+            // client-sized heap.
+            "-XX:InitiatingHeapOccupancyPercent=35".to_string(),
             "-XX:G1MixedGCLiveThresholdPercent=85".to_string(),
             "-XX:G1RSetUpdatingPauseTimePercent=5".to_string(),
-            "-XX:SurvivorRatio=32".to_string(),
             "-XX:+PerfDisableSharedMem".to_string(),
-            "-XX:MaxTenuringThreshold=1".to_string(),
             // FAST LAUNCH - Compilation and class loading
-            "-XX:+AlwaysPreTouch".to_string(),
             "-XX:+UseStringDeduplication".to_string(),
             "-XX:+UseCompressedOops".to_string(),
             "-XX:+UseCompressedClassPointers".to_string(),
@@ -8772,6 +8960,12 @@ impl MinecraftLauncher {
             user_type.to_string(),
         ]);
 
+        if optifine_artifacts.is_some() {
+            // Tell launchwrapper to boot Minecraft through OptiFine's tweaker.
+            args.push("--tweakClass".to_string());
+            args.push(optifine::OPTIFINE_TWEAK_CLASS.to_string());
+        }
+
         // Start Dragon Skins server if any custom skins exist (config or raw files).
         let skins_dir = self.game_dir.join("DragonSkins").join("skins");
         let has_skin_files = std::fs::read_dir(&skins_dir)
@@ -8899,7 +9093,17 @@ impl MinecraftLauncher {
         }
 
         Self::upsert_game_arg(&mut args, "--versionType", launch_version_type.clone());
-        let (game_window_width, game_window_height) = game_window_size();
+        // Settings > Game resolution wins when set; otherwise fall back to the
+        // size auto-fitted to the desktop work area.
+        let (auto_width, auto_height) = game_window_size();
+        let game_window_width = options
+            .resolution_width
+            .map(|w| w.clamp(MIN_GAME_WINDOW_WIDTH, 7680))
+            .unwrap_or(auto_width);
+        let game_window_height = options
+            .resolution_height
+            .map(|h| h.clamp(MIN_GAME_WINDOW_HEIGHT, 4320))
+            .unwrap_or(auto_height);
         Self::upsert_game_arg(&mut args, "--width", game_window_width.to_string());
         Self::upsert_game_arg(&mut args, "--height", game_window_height.to_string());
 
@@ -9027,13 +9231,17 @@ impl MinecraftLauncher {
                 let _ = std::fs::write(&log_file, "");
 
                 // Launch directly instead of using 'open -a' to avoid -10669 error
-                Command::new(&script_path)
+                ensure_game_launch_not_cancelled()?;
+                let child = Command::new(&script_path)
                     .current_dir(&self.game_dir)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn()
                     .map_err(|e| format!("Failed to launch: {}", e))?;
+                let pid = child.id();
+                register_game_process(pid)?;
+                log_callback(format!("[INFO] Minecraft launched with PID: {}", pid));
 
                 log_callback("[INFO] Minecraft (LWJGL 3) launched via app bundle".to_string());
 
@@ -9059,6 +9267,7 @@ impl MinecraftLauncher {
                 // LWJGL 2: Launch directly with proper environment and capture output
                 log_callback("[INFO] Starting Minecraft (LWJGL 2)...".to_string());
 
+                ensure_game_launch_not_cancelled()?;
                 let mut child = Command::new(&java_path)
                     .args(&args)
                     .current_dir(&self.game_dir)
@@ -9070,6 +9279,7 @@ impl MinecraftLauncher {
                     .map_err(|e| format!("Failed to launch: {}", e))?;
 
                 let pid = child.id();
+                register_game_process(pid)?;
                 log_callback(format!("[INFO] Minecraft launched with PID: {}", pid));
 
                 // Spawn threads to read stdout and stderr
@@ -9171,6 +9381,7 @@ impl MinecraftLauncher {
                 const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
                 const QUICK_LAUNCH_PROBE_MS: u64 = 350;
 
+                ensure_game_launch_not_cancelled()?;
                 let mut child = Command::new(&java_executable)
                     .args(&args)
                     .current_dir(&self.game_dir)
@@ -9182,6 +9393,7 @@ impl MinecraftLauncher {
                     .map_err(|e| format!("Failed to launch Minecraft: {}", e))?;
 
                 let pid = child.id();
+                register_game_process(pid)?;
                 log_callback(format!("[INFO] Minecraft launched with PID: {}", pid));
 
                 // Capture output in background threads
@@ -9283,6 +9495,7 @@ impl MinecraftLauncher {
                 use std::process::Stdio;
                 const QUICK_LAUNCH_PROBE_MS: u64 = 350;
 
+                ensure_game_launch_not_cancelled()?;
                 let mut child = Command::new(&java_executable)
                     .args(&args)
                     .current_dir(&self.game_dir)
@@ -9293,6 +9506,7 @@ impl MinecraftLauncher {
                     .map_err(|e| format!("Failed to launch Minecraft: {}", e))?;
 
                 let pid = child.id();
+                register_game_process(pid)?;
                 log_callback(format!("[INFO] Minecraft launched with PID: {}", pid));
 
                 // Spawn threads to read stdout and stderr
@@ -10829,6 +11043,81 @@ impl MinecraftLauncher {
             }
         }
         written
+    }
+
+    /// Total physical RAM in MB, cached after the first (possibly slow) probe.
+    /// Returns None when the platform probe fails; callers keep their defaults.
+    pub fn system_total_ram_mb() -> Option<u64> {
+        Self::total_ram_mb()
+    }
+
+    fn total_ram_mb() -> Option<u64> {
+        static TOTAL_RAM_MB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        *TOTAL_RAM_MB.get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            {
+                let out = std::process::Command::new("sysctl")
+                    .args(["-n", "hw.memsize"])
+                    .output()
+                    .ok()?;
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .map(|bytes| bytes / (1024 * 1024))
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                // wmic no longer exists on current Windows 11 builds; CIM does.
+                let out = std::process::Command::new("powershell")
+                    .args([
+                        "-NoProfile",
+                        "-Command",
+                        "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
+                    ])
+                    .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                    .output()
+                    .ok()?;
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .map(|bytes| bytes / (1024 * 1024))
+            }
+            #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+            {
+                let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+                let kb = meminfo
+                    .lines()
+                    .find(|l| l.starts_with("MemTotal:"))?
+                    .split_whitespace()
+                    .nth(1)?
+                    .parse::<u64>()
+                    .ok()?;
+                Some(kb / 1024)
+            }
+        })
+    }
+
+    /// Clamp the requested max heap to a size the machine can host alongside
+    /// the OS and the launcher itself. Thresholds sit slightly below the
+    /// nominal RAM sizes (16/12/8 GB) because installed RAM never reports as
+    /// the full marketing number.
+    fn effective_heap_mb(requested_mb: u32) -> u32 {
+        let Some(ram_mb) = Self::total_ram_mb() else {
+            return requested_mb;
+        };
+        let cap: u32 = if ram_mb >= 15_000 {
+            4096
+        } else if ram_mb >= 11_000 {
+            3072
+        } else if ram_mb >= 7_000 {
+            2048
+        } else {
+            1536
+        };
+        requested_mb.min(cap)
     }
 
     fn detect_lwjgl_version(version_json: &serde_json::Value) -> u32 {

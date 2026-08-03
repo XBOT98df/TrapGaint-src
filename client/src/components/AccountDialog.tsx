@@ -67,6 +67,30 @@ interface AccountDialogProps {
   account: AuthAccount | null;
 }
 
+// Shared with client/src/lib/launcher.ts, which reads these at launch time.
+export const GAME_SETTINGS_KEYS = {
+  memory: "trapgaint_memory_mb",
+  width: "trapgaint_res_width",
+  height: "trapgaint_res_height",
+} as const;
+
+function readStoredNumber(
+  key: string,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(parsed)));
+  } catch {
+    return fallback;
+  }
+}
+
 export function AccountDialog({ open, onOpenChange, account }: AccountDialogProps) {
   const [activeTab, setActiveTab] = useState("game");
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -77,10 +101,17 @@ export function AccountDialog({ open, onOpenChange, account }: AccountDialogProp
     getWeeklyPlaytimeStats(account?.uuid ?? null)
   );
 
-  // Game Settings States
-  const [memoryLimit, setMemoryLimit] = useState(3000); // MB
-  const [resWidth, setResWidth] = useState("1280");
-  const [resHeight, setResHeight] = useState("720");
+  // Game Settings States. Persisted so a launch picks them up; the slider used
+  // to be display-only while the backend always launched with a fixed 4096M.
+  const [memoryLimit, setMemoryLimit] = useState(() =>
+    readStoredNumber(GAME_SETTINGS_KEYS.memory, 3000, 500, 8100)
+  );
+  const [resWidth, setResWidth] = useState(() =>
+    String(readStoredNumber(GAME_SETTINGS_KEYS.width, 1280, 640, 7680))
+  );
+  const [resHeight, setResHeight] = useState(() =>
+    String(readStoredNumber(GAME_SETTINGS_KEYS.height, 720, 480, 4320))
+  );
   const [fullscreen, setFullscreen] = useState(false);
   const [lockAspect, setLockAspect] = useState(false);
   const [ignoreForge, setIgnoreForge] = useState(false);
@@ -89,6 +120,26 @@ export function AccountDialog({ open, onOpenChange, account }: AccountDialogProp
   useEffect(() => {
     setLocalAccount(account);
   }, [account]);
+
+  // Persist game settings as they change so the next launch uses them without
+  // needing a save button. Values are re-clamped on read at launch time.
+  useEffect(() => {
+    try {
+      localStorage.setItem(GAME_SETTINGS_KEYS.memory, String(memoryLimit));
+    } catch {}
+  }, [memoryLimit]);
+
+  useEffect(() => {
+    const width = Number(resWidth);
+    const height = Number(resHeight);
+    // Skip mid-edit values: an empty or partial field would persist as garbage.
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+    if (width < 640 || height < 480) return;
+    try {
+      localStorage.setItem(GAME_SETTINGS_KEYS.width, String(Math.round(width)));
+      localStorage.setItem(GAME_SETTINGS_KEYS.height, String(Math.round(height)));
+    } catch {}
+  }, [resWidth, resHeight]);
 
   useEffect(() => {
     if (!open) return;

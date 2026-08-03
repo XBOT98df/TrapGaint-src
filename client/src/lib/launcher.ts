@@ -100,16 +100,42 @@ export const launcherApi = {
   isAvailable: () => true, // Always return true since we'll handle errors gracefully
 
   async getVersions(): Promise<VersionInfo[]> {
+    // Every successful manifest fetch is cached so a later network failure
+    // degrades to a slightly stale version list instead of empty tabs.
+    const CACHE_KEY = 'trapgaint_version_manifest_cache_v1';
+    const cacheVersions = (versions: VersionInfo[]) => {
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(versions)); } catch (e) {}
+    };
+
     try {
       // @ts-ignore
       const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke('get_versions');
+      const versions: VersionInfo[] = await invoke('get_versions');
+      if (!Array.isArray(versions) || versions.length === 0) {
+        throw new Error('Backend returned an empty version list');
+      }
+      cacheVersions(versions);
+      return versions;
     } catch (e) {
       console.log('Tauri invoke failed, using fetch fallback:', e);
-      // Fallback to direct fetch
-      const response = await fetch('https://launchermeta.mojang.com/mc/game/version_manifest_v2.json');
-      const data = await response.json();
-      return data.versions;
+      try {
+        const response = await fetch('https://launchermeta.mojang.com/mc/game/version_manifest_v2.json');
+        const data = await response.json();
+        if (!Array.isArray(data?.versions) || data.versions.length === 0) {
+          throw new Error('Manifest fetch returned no versions');
+        }
+        cacheVersions(data.versions);
+        return data.versions;
+      } catch (fetchError) {
+        try {
+          const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+          if (Array.isArray(cached) && cached.length > 0) {
+            console.warn('Version manifest unreachable; using cached copy:', fetchError);
+            return cached;
+          }
+        } catch (cacheError) {}
+        throw fetchError;
+      }
     }
   },
 
@@ -180,10 +206,35 @@ export const launcherApi = {
       // Selected nametag icon (Nametags page). Stored as "nametag-<id>";
       // the agent expects the bare icon id.
       let nametagId: string | null = null;
+      let nametagScale: number | null = null;
       try {
         const stored = localStorage.getItem('trapgaint_nametag_id');
-        if (stored) nametagId = stored.replace(/^nametag-/, '');
+        if (stored) {
+          nametagId = stored.replace(/^nametag-/, '');
+          const scales = JSON.parse(localStorage.getItem('trapgaint_nametag_scales') || '{}');
+          const storedScale = scales?.[stored];
+          if (typeof storedScale === 'number' && Number.isFinite(storedScale)) {
+            nametagScale = Math.min(150, Math.max(20, Math.round(storedScale)));
+          }
+        }
       } catch (e) {}
+
+      // Game settings (Settings > Game). Keys are defined by
+      // GAME_SETTINGS_KEYS in components/AccountDialog.tsx.
+      const readSetting = (key: string, min: number, max: number): number | null => {
+        try {
+          const raw = localStorage.getItem(key);
+          if (raw === null) return null;
+          const parsed = Number(raw);
+          if (!Number.isFinite(parsed)) return null;
+          return Math.min(max, Math.max(min, Math.round(parsed)));
+        } catch {
+          return null;
+        }
+      };
+      const memoryMax = readSetting('trapgaint_memory_mb', 500, 8100);
+      const resolutionWidth = readSetting('trapgaint_res_width', 640, 7680);
+      const resolutionHeight = readSetting('trapgaint_res_height', 480, 4320);
 
       // Get tier from storage - only for Lapetus/Resonance versions
       // Modpacks don't use tiers
@@ -205,7 +256,7 @@ export const launcherApi = {
       }
 
       try {
-        await invoke('launch_game', { versionId, username, uuid, accessToken, oderId, tier, cursorImageBase64, pointerImageBase64, nametagId, loaderType });
+        await invoke('launch_game', { versionId, username, uuid, accessToken, oderId, tier, cursorImageBase64, pointerImageBase64, nametagId, nametagScale, memoryMax, resolutionWidth, resolutionHeight, loaderType });
       } finally {
         // Don't unlisten immediately - keep listening for logs while game runs
         // The listener will be cleaned up when the component unmounts

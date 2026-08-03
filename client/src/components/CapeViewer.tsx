@@ -20,6 +20,7 @@ export const CapeViewer: React.FC<CapeViewerProps> = ({
   const viewerRef = useRef<SkinViewer | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [isViewerReady, setIsViewerReady] = useState(false);
 
   const isGifCapeUrl = useCallback((url?: string): boolean => {
     return Boolean(url && /\.gif(?:\?.*)?$/i.test(url));
@@ -32,9 +33,9 @@ export const CapeViewer: React.FC<CapeViewerProps> = ({
 
     try {
       if (viewerRef.current.camera && viewerRef.current.controls) {
-        viewerRef.current.camera.position.set(-25, 0, -25);
+        viewerRef.current.camera.position.set(-28, 0, -28);
         viewerRef.current.camera.lookAt(0, -8, 0);
-        viewerRef.current.camera.fov = 40;
+        viewerRef.current.camera.fov = 45;
         viewerRef.current.camera.aspect = width / height;
         viewerRef.current.camera.updateProjectionMatrix();
 
@@ -275,9 +276,6 @@ export const CapeViewer: React.FC<CapeViewerProps> = ({
       }
 
       try {
-        setIsLoading(true);
-        setError(false);
-
         if (viewerRef.current) {
           viewerRef.current.dispose();
           viewerRef.current = null;
@@ -298,24 +296,20 @@ export const CapeViewer: React.FC<CapeViewerProps> = ({
 
         const viewerAny = viewer as SkinViewer;
         if (viewerAny.renderer) {
-          // Keep preview transparent while cape texture updates to avoid black flash.
           viewerAny.renderer.setClearColor(0x000000, 0);
         }
 
         viewerRef.current = viewer;
 
-        // Wait for the player object to be ready before positioning
         const playerReady = await waitForPlayerObject(viewer);
         if (!playerReady) {
           console.warn('Player object not ready after waiting');
         }
 
         positionViewer();
-        await loadCapeTexture(viewer, capeUrl);
 
         if (!cancelled) {
-          setIsLoading(false);
-          setError(false);
+          setIsViewerReady(true);
         }
       } catch (err) {
         console.error('Failed to create CapeViewer:', err);
@@ -330,13 +324,37 @@ export const CapeViewer: React.FC<CapeViewerProps> = ({
 
     return () => {
       cancelled = true;
-
       if (viewerRef.current) {
         viewerRef.current.dispose();
         viewerRef.current = null;
       }
     };
-  }, [capeUrl, loadCapeTexture, positionViewer, waitForPlayerObject]);
+  }, [positionViewer, waitForPlayerObject]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (isViewerReady && viewerRef.current) {
+      setIsLoading(true);
+      setError(false);
+      
+      loadCapeTexture(viewerRef.current, capeUrl).then(() => {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }).catch(err => {
+        console.error('Failed to load cape texture:', err);
+        if (!cancelled) {
+          setError(true);
+          setIsLoading(false);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [capeUrl, isViewerReady, loadCapeTexture]);
 
   useEffect(() => {
     if (!viewerRef.current) {
@@ -358,7 +376,7 @@ export const CapeViewer: React.FC<CapeViewerProps> = ({
   }
 
   return (
-    <div className={`relative ${className}`}>
+    <div className={`relative ${className}`} style={{ width: `${width}px`, height: `${height}px` }}>
       <canvas
         ref={canvasRef}
         width={width}

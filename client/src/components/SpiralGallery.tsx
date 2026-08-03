@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { Plus } from "lucide-react";
+import { Minus, Plus } from "lucide-react";
 import { SkinViewer } from "@/components/SkinViewer";
 
 export interface SpiralGalleryProps {
@@ -136,6 +136,31 @@ const MAX_CUSTOM_NAMETAGS = 24;
 /** Matches MAX_UPLOAD_BYTES in the backend, so the message comes from here. */
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 const DEFAULT_CARD_ID = PARTNERSHIPS_DATA[0].id;
+const NAMETAG_SCALES_STORAGE_KEY = 'trapgaint_nametag_scales';
+const DEFAULT_NAMETAG_SCALE = 100;
+const NAMETAG_SCALE_STEP = 20;
+const MIN_NAMETAG_SCALE = 20;
+// The launcher preview can be enlarged further for easier inspection. The
+// in-game agent maps the upper range into the nametag strip's safe line box.
+const MAX_NAMETAG_SCALE = 150;
+
+const clampNametagScale = (value: number): number =>
+  Math.min(MAX_NAMETAG_SCALE, Math.max(MIN_NAMETAG_SCALE, Math.round(value / NAMETAG_SCALE_STEP) * NAMETAG_SCALE_STEP));
+
+const readNametagScales = (): Record<string, number> => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(NAMETAG_SCALES_STORAGE_KEY) || '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+
+    return Object.fromEntries(
+      Object.entries(parsed)
+        .filter(([, value]) => typeof value === 'number' && Number.isFinite(value))
+        .map(([id, value]) => [id, clampNametagScale(value as number)])
+    );
+  } catch {
+    return {};
+  }
+};
 
 function getCardGlow(id: string) {
   // Use orange for all TrapGaint nametags
@@ -216,6 +241,7 @@ export const SpiralGallery: React.FC<SpiralGalleryProps> = () => {
   const [isPreparing, setIsPreparing] = useState(false);
   const [status, setStatus] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [nametagScales, setNametagScales] = useState<Record<string, number>>(readNametagScales);
   /** Read once: the account cannot change while this screen is open. */
   const [playerName] = useState(readPlayerName);
 
@@ -274,6 +300,17 @@ export const SpiralGallery: React.FC<SpiralGalleryProps> = () => {
   const selectCard = (id: string) => {
     persistSelection(id);
     try { new Audio('/select.mp3').play(); } catch (e) {}
+  };
+
+  const adjustNametagScale = (id: string, direction: -1 | 1) => {
+    persistSelection(id);
+    setNametagScales(current => {
+      const currentScale = current[id] ?? DEFAULT_NAMETAG_SCALE;
+      const nextScale = clampNametagScale(currentScale + direction * NAMETAG_SCALE_STEP);
+      const next = { ...current, [id]: nextScale };
+      try { localStorage.setItem(NAMETAG_SCALES_STORAGE_KEY, JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
   };
 
   /** The stored upload being edited, or null while adding a new one. */
@@ -570,12 +607,6 @@ export const SpiralGallery: React.FC<SpiralGalleryProps> = () => {
               only
             </span>
           </h2>
-          <p
-            className="text-zinc-400/90 text-sm md:text-base font-extralight tracking-widest max-w-md mx-auto"
-            style={{ fontFamily: "'ClashDisplay', sans-serif", fontWeight: 200 }}
-          >
-            Select an exclusive nametag design to customize your appearance
-          </p>
         </div>
 
         {/* Custom Pill Button on Right Corner */}
@@ -603,6 +634,7 @@ export const SpiralGallery: React.FC<SpiralGalleryProps> = () => {
 
           {pageItems.map((partner, index) => {
             const isSelected = selectedPartnerId === partner.id;
+            const nametagScale = nametagScales[partner.id] ?? DEFAULT_NAMETAG_SCALE;
             // Mobile: 2 cols, 2 rows (if 4 items). Desktop: 4 cols, 1 row.
             const borderClasses = `
               ${index % 2 === 0 ? 'border-r' : ''} 
@@ -666,15 +698,53 @@ export const SpiralGallery: React.FC<SpiralGalleryProps> = () => {
                       ))}
                     </div>
                   ) : (
-                    <img 
-                      src={partner.image} 
-                      alt={partner.title} 
-                      className="max-w-[200px] max-h-[180px] w-auto h-auto object-contain transition-transform duration-500 hover:scale-110" 
-                    />
+                    <div
+                      className="flex items-center justify-center transition-transform duration-300"
+                      style={{ transform: `scale(${nametagScale / 100})` }}
+                    >
+                      <img
+                        src={partner.image}
+                        alt={partner.title}
+                        className="max-w-[200px] max-h-[180px] w-auto h-auto object-contain transition-transform duration-500 hover:scale-110"
+                      />
+                    </div>
                   )}
                 </div>
 
 
+                {!isCustomCardId(partner.id) && (
+                  <div
+                    className="absolute bottom-0 left-0 right-0 h-[20%] grid grid-cols-2 bg-black/85 backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-opacity duration-300 z-20"
+                    style={{ fontFamily: "'ClashDisplay', sans-serif" }}
+                  >
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        adjustNametagScale(partner.id, -1);
+                      }}
+                      disabled={nametagScale <= MIN_NAMETAG_SCALE}
+                      aria-label={`Decrease ${partner.title} size by ${NAMETAG_SCALE_STEP} percent`}
+                      className="flex items-center justify-center gap-2 border-r border-white/15 text-white hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <Minus className="h-5 w-5" strokeWidth={1.5} />
+                      <span className="text-[10px] font-light tracking-[0.14em]">{NAMETAG_SCALE_STEP}%</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        adjustNametagScale(partner.id, 1);
+                      }}
+                      disabled={nametagScale >= MAX_NAMETAG_SCALE}
+                      aria-label={`Increase ${partner.title} size by ${NAMETAG_SCALE_STEP} percent`}
+                      className="flex items-center justify-center gap-2 text-white hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <span className="text-[10px] font-light tracking-[0.14em]">{NAMETAG_SCALE_STEP}%</span>
+                      <Plus className="h-5 w-5" strokeWidth={1.5} />
+                    </button>
+                  </div>
+                )}
 
                 {isCustomCardId(partner.id) && (
                   <button
@@ -750,5 +820,3 @@ export const SpiralGallery: React.FC<SpiralGalleryProps> = () => {
     </div>
   );
 };
-
-

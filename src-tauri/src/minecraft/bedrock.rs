@@ -338,10 +338,11 @@ impl super::MinecraftLauncher {
         println!("[Bedrock] Launching: {}", launcher.display());
 
         // Launch the executable from the bedrock directory
-        std::process::Command::new(&launcher)
+        let child = std::process::Command::new(&launcher)
             .current_dir(&bedrock_dir)
             .spawn()
             .map_err(|e| format!("Failed to launch Bedrock Edition: {}", e))?;
+        super::register_game_process(child.id())?;
 
         println!("[Bedrock] Minecraft Bedrock Edition launched successfully");
         Ok(())

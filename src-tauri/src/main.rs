@@ -273,6 +273,12 @@ async fn get_minecraft_dir(state: State<'_, AppState>) -> Result<String, String>
 }
 
 #[tauri::command]
+async fn get_system_memory_mb() -> Result<Option<u64>, String> {
+    // None when the platform probe fails; the UI then keeps its own default.
+    Ok(MinecraftLauncher::system_total_ram_mb())
+}
+
+#[tauri::command]
 async fn install_version(
     version_id: String,
     window: tauri::Window,
@@ -303,6 +309,10 @@ async fn launch_game(
     cursor_image_base64: Option<String>,
     pointer_image_base64: Option<String>,
     nametag_id: Option<String>,
+    nametag_scale: Option<u16>,
+    memory_max: Option<u32>,
+    resolution_width: Option<u32>,
+    resolution_height: Option<u32>,
     loader_type: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -318,6 +328,7 @@ async fn launch_game(
     {
         return Err("Game is already launching. Please wait.".to_string());
     }
+    minecraft::prepare_game_launch();
 
     // Helper to emit to all windows (main + game console)
     let emit_log = |app: &tauri::AppHandle, line: &str| {
@@ -562,7 +573,9 @@ async fn launch_game(
             username,
             uuid,
             access_token: updated_access_token, // Use refreshed token
-            memory_max: 4096,
+            // Settings > Game slider; the old hardcoded 4096 ignored it entirely.
+            // Still clamped to the machine's RAM in build_launch_args.
+            memory_max: memory_max.unwrap_or(4096).clamp(500, 32768),
             memory_min: 1024,
             java_path: None,
             oder_id,
@@ -570,6 +583,9 @@ async fn launch_game(
             is_offline: launch_is_offline,
             skin_username: launch_skin_username,
             nametag_id,
+            nametag_scale,
+            resolution_width,
+            resolution_height,
             cursor_image_base64,
             pointer_image_base64,
             cursor_agent_jar_path,
@@ -629,6 +645,11 @@ async fn launch_game(
                 "line": log_line
             }));
         }).await;
+        let launch_result = if launch_result.is_ok() && minecraft::game_stop_requested() {
+            Err("Launch cancelled by user".to_string())
+        } else {
+            launch_result
+        };
         
         // If launch was successful, start monitoring the game process
         if launch_result.is_ok() {
@@ -797,7 +818,14 @@ async fn launch_game(
 }
 
 fn is_trapgaint_client_version(version_id: &str) -> bool {
-    let base = version_id.split('-').next().unwrap_or(version_id);
+    let normalized = version_id.to_ascii_lowercase();
+    let base = if normalized.starts_with("fabric-loader-")
+        || normalized.starts_with("quilt-loader-")
+    {
+        normalized.rsplit('-').next().unwrap_or(&normalized)
+    } else {
+        normalized.split('-').next().unwrap_or(&normalized)
+    };
     let mut parts = base.split('.');
     let major = parts.next().and_then(|part| part.parse::<u32>().ok());
     let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
@@ -815,7 +843,16 @@ mod client_version_tests {
 
     #[test]
     fn accepts_supported_client_range() {
-        for version in ["1.16", "1.16.5", "1.19.4", "1.21.11", "26.1", "26.1.2"] {
+        for version in [
+            "1.16",
+            "1.16.5",
+            "1.19.4",
+            "1.21.11",
+            "26.1",
+            "26.1.2",
+            "fabric-loader-0.18.4-1.21.11",
+            "1.20.1-forge-47.2.0",
+        ] {
             assert!(is_trapgaint_client_version(version), "{version}");
         }
     }
@@ -830,104 +867,21 @@ mod client_version_tests {
 
 #[tauri::command]
 async fn is_game_running() -> Result<bool, String> {
-    // Cross-platform check for Minecraft process
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        let output = std::process::Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq javaw.exe", "/FO", "CSV"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-
-        let output_str = String::from_utf8_lossy(&output.stdout);
-        if output_str.contains("javaw.exe") {
-            return Ok(true);
-        }
-
-        // Also check java.exe
-        let output2 = std::process::Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq java.exe", "/FO", "CSV"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-
-        let output_str2 = String::from_utf8_lossy(&output2.stdout);
-        Ok(output_str2.contains("java.exe"))
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let output = std::process::Command::new("pgrep")
-            .args(["-f", "net.minecraft"])
-            .output()
-            .map_err(|e| e.to_string())?;
-
-        if output.status.success() {
-            return Ok(true);
-        }
-
-        let output2 = std::process::Command::new("pgrep")
-            .args(["-f", "minecraft_launcher"])
-            .output()
-            .map_err(|e| e.to_string())?;
-
-        Ok(output2.status.success())
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let output = std::process::Command::new("pgrep")
-            .args(["-f", "net.minecraft"])
-            .output()
-            .map_err(|e| e.to_string())?;
-
-        Ok(output.status.success())
-    }
+    // Only report the process launched by this app. Broad java/pgrep scans
+    // falsely report unrelated Java programs and make Stop appear ineffective.
+    Ok(minecraft::tracked_game_is_running())
 }
 
 #[tauri::command]
 async fn stop_game() -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        // Kill Java processes (Minecraft runs on Java)
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "javaw.exe"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "java.exe"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", "net.minecraft"])
-            .output();
-
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", "minecraft_launcher"])
-            .output();
-
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", "Minecraft-.*\\.app"])
-            .output();
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", "net.minecraft"])
-            .output();
-    }
+    // Cancels preparation and terminates only the process started by this
+    // launcher. Spawn sites also observe the flag, so a late process cannot
+    // appear after Stop returns.
+    let stopped_process = minecraft::request_game_stop();
+    println!(
+        "[Stop] Launch cancelled{}",
+        if stopped_process { " and tracked game process terminated" } else { " before process start" }
+    );
 
     // Clear Discord presence when game is stopped
     if let Err(e) = discord::update_launcher_status() {
@@ -6421,6 +6375,7 @@ fn main() {
             get_versions,
             get_installed_versions,
             get_minecraft_dir,
+            get_system_memory_mb,
             install_version,
             launch_game,
             is_game_running,
