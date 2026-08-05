@@ -623,21 +623,28 @@ public class TrapGaintClientAgent {
                 buildMojangLogo(iconDir);
             }
 
-            // Pre-scale the dragon for the Right Shift menu. The hub draws it at 70x70
-            // in the 960-wide virtual space (~150-280 physical px), and DynamicTexture
-            // samples nearest-neighbor with no mipmaps — blitting the raw 3840x3840
-            // source that small aliases badly. 280x280 matches the largest physical
-            // size (4K), so the remaining downscale is mild.
+            // Pre-scale the dragon for the Right Shift menu. The hub draws it at
+            // HUB_LOGO_UNITS square, which lands anywhere from ~90 to ~370 physical
+            // pixels depending on resolution and GUI scale, and DynamicTexture
+            // samples nearest-neighbor with no mipmaps — every non-1:1 ratio either
+            // drops texel rows or blocks up. iconsNeedRegister() rewrites
+            // menu-dragon.png to the exact draw size once the game reports its
+            // framebuffer; it downscales from menu-dragon-src.png rather than the
+            // 3840x3840 original so the refit costs milliseconds, not a full decode
+            // of a 56MB image on the render thread. 280 stays the default for the
+            // first frame and for runtimes where the framebuffer size is unavailable.
             try {
                 java.io.File dragonSrc = new java.io.File(iconDir, "new-dragon.png");
-                if (dragonChanged && dragonSrc.isFile()) {
+                java.io.File menuMid = new java.io.File(iconDir, "menu-dragon-src.png");
+                if (dragonSrc.isFile()
+                        && (dragonChanged || !menuDragon.isFile() || !menuMid.isFile())) {
                     java.awt.image.BufferedImage full = javax.imageio.ImageIO.read(dragonSrc);
                     if (full != null) {
-                        java.awt.image.BufferedImage menuLogo = highQualityScale(full, 280, 280);
-                        javax.imageio.ImageIO.write(menuLogo, "png",
-                            new java.io.File(iconDir, "menu-dragon.png"));
+                        int mid = Math.min(1024, Math.max(full.getWidth(), 280));
+                        javax.imageio.ImageIO.write(highQualityScale(full, mid, mid), "png", menuMid);
+                        javax.imageio.ImageIO.write(highQualityScale(full, 280, 280), "png", menuDragon);
                         debugLog("[TrapGaint] menu-dragon: " + full.getWidth() + "x" + full.getHeight()
-                            + " -> 280x280");
+                            + " -> " + mid + " (refit source) + 280 (default)");
                     }
                 }
             } catch (Throwable t) {
@@ -3355,6 +3362,15 @@ public class TrapGaintClientAgent {
         mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/io/PrintStream", "println",
             "(Ljava/lang/String;)V", false);
 
+        // Filtering pass, emitted last so a failure here can never stop the
+        // registration above: the logo cannot always be sized to match the draw
+        // exactly, and GL_NEAREST turns any mismatch into dropped texel rows.
+        mv.visitVarInsn(Opcodes.ALOAD, 9);
+        mv.visitVarInsn(Opcodes.ILOAD, 1);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "org/trapgaint/client/agent/TrapGaintClientAgent", "smoothIcon",
+            "(Ljava/lang/Object;I)V", false);
+
         mv.visitLabel(tryEnd);
         mv.visitJumpInsn(Opcodes.GOTO, done);
 
@@ -3562,6 +3578,19 @@ public class TrapGaintClientAgent {
         }
     }
 
+    /** Pushes a blit's width/height operand: the value of a local when slot >= 0, the
+     *  compile-time constant otherwise. The hub's icons are all fixed sizes, but the
+     *  title logo is cut to fit whatever room the buttons leave, so its size is only
+     *  known per frame. */
+    private static void pushDim(MethodVisitor mv, int slot, int constant) {
+        if (slot >= 0) {
+            mv.visitVarInsn(Opcodes.ILOAD, slot);
+            return;
+        }
+        if (constant >= -128 && constant <= 127) mv.visitIntInsn(Opcodes.BIPUSH, constant);
+        else mv.visitIntInsn(Opcodes.SIPUSH, constant);
+    }
+
     private static void emitFill(MethodVisitor mv, String ggeType,
             int x1, int y1, int x2, int y2, int color) {
         if (mcVersionNum >= 12000) {
@@ -3748,10 +3777,8 @@ public class TrapGaintClientAgent {
             emitResourceLocationCreate(mv);
             pushOffset(mv, 6, x);
             pushOffset(mv, 7, y);
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
+            pushDim(mv, -1, w);
+            pushDim(mv, -1, h);
             mv.visitInsn(Opcodes.FCONST_0);
             mv.visitInsn(Opcodes.FCONST_0);
             mv.visitInsn(Opcodes.FCONST_1);
@@ -3819,6 +3846,14 @@ public class TrapGaintClientAgent {
 
     private static void emitIconFromProperty(MethodVisitor mv, String ggeType,
             String propName, int x, int y, int w, int h) {
+        emitIconFromProperty(mv, ggeType, propName, x, y, w, h, -1, -1);
+    }
+
+    /** Blits the PNG named by a system property. x/y always come from locals 6/7 plus
+     *  the constant offset given here; w/h are constants unless wSlot/hSlot name a
+     *  local holding the size (the title logo, which is re-cut per window size). */
+    private static void emitIconFromProperty(MethodVisitor mv, String ggeType,
+            String propName, int x, int y, int w, int h, int wSlot, int hSlot) {
         net.bytebuddy.jar.asm.Label skipIcon = new net.bytebuddy.jar.asm.Label();
         net.bytebuddy.jar.asm.Label skipFunctionIcon = new net.bytebuddy.jar.asm.Label();
         mv.visitLdcInsn(propName);
@@ -3840,14 +3875,10 @@ public class TrapGaintClientAgent {
             pushOffset(mv, 7, y);
             mv.visitInsn(Opcodes.FCONST_0);
             mv.visitInsn(Opcodes.FCONST_0);
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
+            pushDim(mv, wSlot, w);
+            pushDim(mv, hSlot, h);
+            pushDim(mv, wSlot, w);
+            pushDim(mv, hSlot, h);
             String blitName2 = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, blitName2,
                 md("(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIFFIIII)V"), false);
@@ -3874,14 +3905,10 @@ public class TrapGaintClientAgent {
             pushOffset(mv, 7, y);
             mv.visitInsn(Opcodes.FCONST_0);
             mv.visitInsn(Opcodes.FCONST_0);
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
+            pushDim(mv, wSlot, w);
+            pushDim(mv, hSlot, h);
+            pushDim(mv, wSlot, w);
+            pushDim(mv, hSlot, h);
             String blitName2 = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, blitName2,
                 md("(Ljava/util/function/Function;Lnet/minecraft/resources/Identifier;IIFFIIII)V"), false);
@@ -3894,14 +3921,10 @@ public class TrapGaintClientAgent {
             pushOffset(mv, 7, y);
             mv.visitInsn(Opcodes.FCONST_0);
             mv.visitInsn(Opcodes.FCONST_0);
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
+            pushDim(mv, wSlot, w);
+            pushDim(mv, hSlot, h);
+            pushDim(mv, wSlot, w);
+            pushDim(mv, hSlot, h);
             String blitName = mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "blit") : "blit";
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, ggeType, blitName,
                 md("(Lnet/minecraft/resources/Identifier;IIFFIIII)V"), false);
@@ -3918,14 +3941,10 @@ public class TrapGaintClientAgent {
             pushOffset(mv, 7, y);
             mv.visitInsn(Opcodes.FCONST_0); // u (float)
             mv.visitInsn(Opcodes.FCONST_0); // v (float)
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
-            if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-            else mv.visitIntInsn(Opcodes.SIPUSH, w);
-            if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-            else mv.visitIntInsn(Opcodes.SIPUSH, h);
+            pushDim(mv, wSlot, w);
+            pushDim(mv, hSlot, h);
+            pushDim(mv, wSlot, w);
+            pushDim(mv, hSlot, h);
             String guiComp = mc("net/minecraft/client/gui/GuiComponent");
             String name = mm("net/minecraft/client/gui/GuiComponent", "blit");
             mv.visitMethodInsn(Opcodes.INVOKESTATIC, guiComp, name,
@@ -3952,14 +3971,10 @@ public class TrapGaintClientAgent {
                 pushOffset(mv, 7, y);
                 mv.visitInsn(Opcodes.FCONST_0); // u (float)
                 mv.visitInsn(Opcodes.FCONST_0); // v (float)
-                if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-                else mv.visitIntInsn(Opcodes.SIPUSH, w);
-                if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-                else mv.visitIntInsn(Opcodes.SIPUSH, h);
-                if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-                else mv.visitIntInsn(Opcodes.SIPUSH, w);
-                if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-                else mv.visitIntInsn(Opcodes.SIPUSH, h);
+                pushDim(mv, wSlot, w);
+                pushDim(mv, hSlot, h);
+                pushDim(mv, wSlot, w);
+                pushDim(mv, hSlot, h);
                 String guiComp = mc("net/minecraft/client/gui/GuiComponent");
                 String name = mm("net/minecraft/client/gui/GuiComponent", "blit");
                 mv.visitMethodInsn(Opcodes.INVOKESTATIC, guiComp, name,
@@ -4006,14 +4021,10 @@ public class TrapGaintClientAgent {
                 pushOffset(mv, 7, y);
                 mv.visitInsn(Opcodes.FCONST_0); // u
                 mv.visitInsn(Opcodes.FCONST_0); // v
-                if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-                else mv.visitIntInsn(Opcodes.SIPUSH, w);
-                if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-                else mv.visitIntInsn(Opcodes.SIPUSH, h);
-                if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-                else mv.visitIntInsn(Opcodes.SIPUSH, w);
-                if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-                else mv.visitIntInsn(Opcodes.SIPUSH, h);
+                pushDim(mv, wSlot, w);
+                pushDim(mv, hSlot, h);
+                pushDim(mv, wSlot, w);
+                pushDim(mv, hSlot, h);
                 String guiComp2 = mc("net/minecraft/client/gui/GuiComponent");
                 String name2 = mm("net/minecraft/client/gui/GuiComponent", "blit");
                 mv.visitMethodInsn(Opcodes.INVOKESTATIC, guiComp2, name2, "(IIFFIIII)V", false);
@@ -4023,15 +4034,11 @@ public class TrapGaintClientAgent {
                 pushOffset(mv, 7, y);
                 mv.visitInsn(Opcodes.FCONST_0); // u
                 mv.visitInsn(Opcodes.FCONST_0); // v
-                if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-                else mv.visitIntInsn(Opcodes.SIPUSH, w);
-                if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-                else mv.visitIntInsn(Opcodes.SIPUSH, h);
-                if (w >= -128 && w <= 127) mv.visitIntInsn(Opcodes.BIPUSH, w);
-                else mv.visitIntInsn(Opcodes.SIPUSH, w);
+                pushDim(mv, wSlot, w);
+                pushDim(mv, hSlot, h);
+                pushDim(mv, wSlot, w);
                 mv.visitInsn(Opcodes.I2F);
-                if (h >= -128 && h <= 127) mv.visitIntInsn(Opcodes.BIPUSH, h);
-                else mv.visitIntInsn(Opcodes.SIPUSH, h);
+                pushDim(mv, hSlot, h);
                 mv.visitInsn(Opcodes.I2F);
                 String gui = mc("net/minecraft/client/gui/Gui");
                 String drawName = mm("net/minecraft/client/gui/Gui", "drawModalRectWithCustomSizedTexture");
@@ -4245,6 +4252,11 @@ public class TrapGaintClientAgent {
             final String[] fontFieldType = {null};
             final boolean[] injected = {false};
             final boolean[] veiled = {false};
+            // The title logo is a third hook, on Screen.render: TitleScreen overrides
+            // the background pass the mod menu hooks without calling super on 1.20+,
+            // so that one never fires there, while render() reaches super on every era.
+            final boolean[] titled = {false};
+            final String[] titleGg = {null};
             // The dark bracket goes on the outermost per-frame screen entry.
             // Since 1.19.3 that is not render() but a wrapper the game
             // renderer calls - renderWithTooltip, and in 26.x
@@ -4382,9 +4394,40 @@ public class TrapGaintClientAgent {
                             debugLog("[TrapGaint] Hooking Screen." + name + " gg=" + ggeType[0]);
                         }
                     }
-                    if (!veilHere && !menuHere) return mv;
-                    final boolean doVeil = veilHere, doMenu = menuHere;
-                    final String ggType = ggeType[0];
+                    // The title logo draws at the end of render(), where the panorama
+                    // and the buttons are already down and the vanilla logo has been
+                    // suppressed. Pre-1.20 that is the same method the mod menu hooks;
+                    // from 1.20 it is a different one, so it is matched separately.
+                    boolean titleHere = false;
+                    if (!titled[0] && isBase) {
+                        String obfRender2 = mm("net/minecraft/client/gui/screens/Screen", "render");
+                        String obfDraw2 = mm("net/minecraft/client/gui/GuiScreen", "drawScreen");
+                        boolean nameOk = name.equals("render") || name.equals(obfRender2)
+                            || name.equals("drawScreen") || name.equals(obfDraw2)
+                            // 26.x has no render(): the per-screen pass that
+                            // TitleScreen still calls through with super is
+                            // extractRenderState, which takes the extractor in
+                            // render()'s place and keeps the same tail.
+                            || name.equals("extractRenderState");
+                        if (nameOk && desc.endsWith("IIF)V")
+                            && (desc.startsWith("(L") || desc.equals("(IIF)V"))) {
+                            if (desc.startsWith("(L")) {
+                                int lIdx = desc.indexOf('L'), semiIdx = desc.indexOf(';');
+                                titleGg[0] = lIdx >= 0 && semiIdx > lIdx
+                                    ? desc.substring(lIdx + 1, semiIdx) : "java/lang/Object";
+                            } else {
+                                titleGg[0] = "java/lang/Object";
+                            }
+                            titled[0] = true;
+                            titleHere = true;
+                            debugLog("[TrapGaint] Hooking Screen." + name + desc
+                                + " for the title logo gg=" + titleGg[0]);
+                        }
+                    }
+                    if (!veilHere && !menuHere && !titleHere) return mv;
+                    final boolean doVeil = veilHere, doMenu = menuHere, doTitle = titleHere;
+                    final String ggType = ggeType[0] != null ? ggeType[0] : titleGg[0];
+                    final String titleGgType = titleGg[0];
                     return new MethodVisitor(Opcodes.ASM9, mv) {
                         @Override
                         public void visitCode() {
@@ -4404,6 +4447,20 @@ public class TrapGaintClientAgent {
                                     super.visitVarInsn(Opcodes.ALOAD, 1);
                                     super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, screenClass,
                                         "trapgaint$darkExit", "(Ljava/lang/Object;)V", false);
+                                }
+                                // After darkExit so the dark theme's multiplier is off
+                                // (the logo is not part of the tinted menu), before the
+                                // hub so its backdrop covers the logo when it is open.
+                                if (doTitle) {
+                                    super.visitVarInsn(Opcodes.ALOAD, 0);
+                                    if (mcVersionNum >= 11600
+                                        && !titleGgType.equals("java/lang/Object")) {
+                                        super.visitVarInsn(Opcodes.ALOAD, 1);
+                                    } else {
+                                        super.visitInsn(Opcodes.ACONST_NULL);
+                                    }
+                                    super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, screenClass,
+                                        "trapgaint$titleFrame", "(Ljava/lang/Object;)V", false);
                                 }
                                 if (doMenu) {
                                     super.visitVarInsn(Opcodes.ALOAD, 0);
@@ -4426,12 +4483,24 @@ public class TrapGaintClientAgent {
                         String ft = fontFieldType[0] != null ? fontFieldType[0] : mc("net/minecraft/client/gui/Font");
                         generateModMenuMethod(cv, screenClass, ggeType[0], ft, false);
                     }
+                    if (titled[0] && titleGg[0] != null && isBase) {
+                        generateTitleMethod(cv, screenClass, titleGg[0]);
+                    }
+                    // The hub's copy of the renderer calls both of these on the Screen
+                    // it lives in, and the title logo needs regIcon for slot 8; only
+                    // the Gui class ever had them generated, so a hub opened on the
+                    // title screen used to die on NoSuchMethodError.
+                    if (isBase && (injected[0] || titled[0])) {
+                        generateRegIconMethod(cv, screenClass,
+                            ggeType[0] != null ? ggeType[0] : titleGg[0]);
+                        generateRegFontTexMethod(cv, screenClass);
+                    }
                     if (veiled[0] && isBase) generateDarkHooks(cv, screenClass);
                     super.visitEnd();
                 }
             };
             cr.accept(cv, 0);
-            if (injected[0] || veiled[0]) {
+            if (injected[0] || veiled[0] || titled[0]) {
                 byte[] result = cw.toByteArray();
                 if (originalMajor > 65) {
                     result[6] = (byte)((originalMajor >> 8) & 0xFF);
@@ -4821,6 +4890,201 @@ public class TrapGaintClientAgent {
         }
     }
 
+    /** Generates: public void trapgaint$titleFrame(Object gg) on the base Screen.
+     *  Called at the end of Screen.render - which TitleScreen reaches through
+     *  super.render on every era, unlike the background pass the hub hooks - it hands
+     *  the screen to titleFrame() for the button restack and blits the dragon logo into
+     *  the room that leaves. Screen.render runs for every screen in the game, so the
+     *  Java side decides whether this is the title screen, and the whole body is
+     *  wrapped so nothing here can break an ordinary menu. */
+    private static void generateTitleMethod(net.bytebuddy.jar.asm.ClassVisitor cv,
+            String screenClass, String guiGraphicsType) {
+        debugLog("[TrapGaint] Generating trapgaint$titleFrame in " + screenClass
+            + " gg=" + guiGraphicsType);
+        MethodVisitor mv = cv.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_SYNTHETIC,
+            "trapgaint$titleFrame", "(Ljava/lang/Object;)V", null, null);
+        mv.visitCode();
+        String g = guiGraphicsType;
+        String agent = "org/trapgaint/client/agent/TrapGaintClientAgent";
+        boolean glState = mcVersionNum >= 11500 && mcVersionNum < 12000;
+        net.bytebuddy.jar.asm.Label done = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label tryStart = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label tryEnd = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label catchHandler = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label afterReg = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label stateTry = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label stateEnd = new net.bytebuddy.jar.asm.Label();
+        net.bytebuddy.jar.asm.Label stateCatch = new net.bytebuddy.jar.asm.Label();
+        // The GL-state block's handler is registered first so it wins over the outer
+        // one: a missing RenderSystem method must not cost us the draw.
+        if (glState) mv.visitTryCatchBlock(stateTry, stateEnd, stateCatch, "java/lang/Throwable");
+        mv.visitTryCatchBlock(tryStart, tryEnd, catchHandler, "java/lang/Throwable");
+
+        // local 3 = the dark theme's multiplier while the logo draws, set before the
+        // try begins so the handler always finds it defined.
+        mv.visitInsn(Opcodes.ICONST_0);
+        mv.visitVarInsn(Opcodes.ISTORE, 3);
+
+        mv.visitLabel(tryStart);
+        // local 2 = the GuiGraphics/PoseStack the emitters draw through, or null
+        if (mcVersionNum >= 11600 && !g.equals("java/lang/Object")) {
+            mv.visitVarInsn(Opcodes.ALOAD, 1);
+            mv.visitTypeInsn(Opcodes.CHECKCAST, g);
+            mv.visitVarInsn(Opcodes.ASTORE, 2);
+        } else {
+            mv.visitInsn(Opcodes.ACONST_NULL);
+            mv.visitVarInsn(Opcodes.ASTORE, 2);
+        }
+        emitGuiSize(mv, g);
+
+        // local 11 = titleFrame(this, guiWidth, guiHeight): the logo's edge in GUI
+        // units, 0 for "not the title screen" or "no room".
+        mv.visitVarInsn(Opcodes.ALOAD, 0);
+        mv.visitVarInsn(Opcodes.ILOAD, 4);
+        mv.visitVarInsn(Opcodes.ILOAD, 5);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, agent, "titleFrame",
+            "(Ljava/lang/Object;II)I", false);
+        mv.visitVarInsn(Opcodes.ISTORE, 11);
+        mv.visitVarInsn(Opcodes.ILOAD, 11);
+        mv.visitJumpInsn(Opcodes.IFLE, done);
+
+        // The dark theme dims every GUI texture for the whole screen pass, and this
+        // draw happens inside it: without parking the multiplier the logo comes out
+        // as dark as the chrome the theme is there to dim. It goes back on straight
+        // after the blit - and in the handler - so the rest of the frame is tinted.
+        mv.visitVarInsn(Opcodes.ALOAD, 0);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, agent, "titleTintOff",
+            "(Ljava/lang/Object;)I", false);
+        mv.visitVarInsn(Opcodes.ISTORE, 3);
+
+        // (Re)upload title-dragon.png whenever the Java side has just cut a new one.
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, agent, "titleIconNeedRegister", "()Z", false);
+        mv.visitJumpInsn(Opcodes.IFEQ, afterReg);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
+            mm("net/minecraft/client/Minecraft", "getInstance"),
+            md("()Lnet/minecraft/client/Minecraft;"), false);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("net/minecraft/client/Minecraft"),
+            mm("net/minecraft/client/Minecraft", "getTextureManager"),
+            md("()Lnet/minecraft/client/renderer/texture/TextureManager;"), false);
+        mv.visitVarInsn(Opcodes.ASTORE, 10);
+        mv.visitVarInsn(Opcodes.ALOAD, 10);
+        mv.visitIntInsn(Opcodes.BIPUSH, TITLE_LOGO_IDX);
+        mv.visitLdcInsn(TITLE_LOGO_NAME);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, screenClass, "trapgaint$regIcon",
+            "(Ljava/lang/Object;ILjava/lang/String;)V", false);
+        mv.visitLabel(afterReg);
+
+        // locals 6/7 = where the logo goes, which is what pushOffset() reads.
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, agent, "titleLogoX", "()I", false);
+        mv.visitVarInsn(Opcodes.ISTORE, 6);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, agent, "titleLogoY", "()I", false);
+        mv.visitVarInsn(Opcodes.ISTORE, 7);
+
+        // 1.15-1.19 blit straight through GL state the last vanilla draw left behind:
+        // without this the logo comes out as a black box (blending off) or tinted by
+        // whatever colour was set last. 1.20+ GuiGraphics sets its own state, and the
+        // 1.14 branch of the emitter does this itself.
+        if (glState) {
+            net.bytebuddy.jar.asm.Label afterState = new net.bytebuddy.jar.asm.Label();
+            String rs = "com/mojang/blaze3d/systems/RenderSystem";
+            mv.visitLabel(stateTry);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, rs, "enableBlend", "()V", false);
+            mv.visitIntInsn(Opcodes.SIPUSH, 770);   // GL_SRC_ALPHA
+            mv.visitIntInsn(Opcodes.SIPUSH, 771);   // GL_ONE_MINUS_SRC_ALPHA
+            mv.visitInsn(Opcodes.ICONST_1);         // GL_ONE
+            mv.visitIntInsn(Opcodes.SIPUSH, 771);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, rs, "blendFuncSeparate", "(IIII)V", false);
+            mv.visitInsn(Opcodes.FCONST_1);
+            mv.visitInsn(Opcodes.FCONST_1);
+            mv.visitInsn(Opcodes.FCONST_1);
+            mv.visitInsn(Opcodes.FCONST_1);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, rs,
+                mcVersionNum >= 11700 ? "setShaderColor" : "color4f", "(FFFF)V", false);
+            mv.visitLabel(stateEnd);
+            mv.visitJumpInsn(Opcodes.GOTO, afterState);
+            mv.visitLabel(stateCatch);
+            mv.visitInsn(Opcodes.POP);
+            mv.visitLabel(afterState);
+        }
+
+        // The logo itself: square, sized by local 11, from locals 6/7.
+        emitIconFromProperty(mv, g, "trapgaint.icon." + TITLE_LOGO_IDX, 0, 0, 0, 0, 11, 11);
+        mv.visitVarInsn(Opcodes.ILOAD, 3);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, agent, "titleTintOn", "(I)V", false);
+
+        mv.visitLabel(tryEnd);
+        mv.visitJumpInsn(Opcodes.GOTO, done);
+        mv.visitLabel(catchHandler);
+        mv.visitVarInsn(Opcodes.ASTORE, 14);
+        mv.visitVarInsn(Opcodes.ILOAD, 3);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, agent, "titleTintOn", "(I)V", false);
+        mv.visitVarInsn(Opcodes.ALOAD, 14);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, agent, "titleDrawFailed",
+            "(Ljava/lang/Throwable;)V", false);
+        mv.visitLabel(done);
+        mv.visitInsn(Opcodes.RETURN);
+        mv.visitMaxs(12, 15);
+        mv.visitEnd();
+    }
+
+    /** Emits guiWidth into local 4 and guiHeight into local 5, which every generated
+     *  renderer takes its coordinates from. Each era answers differently: 1.20+ asks
+     *  the GuiGraphics it was handed, 1.14-1.19 the Window, older builds read
+     *  Minecraft's display fields. */
+    private static void emitGuiSize(MethodVisitor mv, String g) {
+        if (mcVersionNum >= 12000) {
+            // 1.20+: gg.guiWidth() / gg.guiHeight()
+            mv.visitVarInsn(Opcodes.ALOAD, 2);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
+                mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "guiWidth") : "guiWidth", "()I", false);
+            mv.visitVarInsn(Opcodes.ISTORE, 4);
+            mv.visitVarInsn(Opcodes.ALOAD, 2);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
+                mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "guiHeight") : "guiHeight", "()I", false);
+            mv.visitVarInsn(Opcodes.ISTORE, 5);
+        } else if (mcVersionNum >= 11400) {
+            // 1.14-1.19: Minecraft.getInstance().<window>.getGuiScaledWidth()/Height()
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
+                mm("net/minecraft/client/Minecraft", "getInstance"),
+                md("()Lnet/minecraft/client/Minecraft;"), false);
+            if (mcVersionNum >= 11500) {
+                // 1.15+: getWindow() method
+                mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("net/minecraft/client/Minecraft"),
+                    mm("net/minecraft/client/Minecraft", "getWindow"),
+                    md("()Lcom/mojang/blaze3d/platform/Window;"), false);
+            } else {
+                // 1.14.x: public 'window' field (no getter exists yet)
+                mv.visitFieldInsn(Opcodes.GETFIELD, mc("net/minecraft/client/Minecraft"),
+                    mf("net/minecraft/client/Minecraft", "window"),
+                    "L" + mc("com/mojang/blaze3d/platform/Window") + ";");
+            }
+            mv.visitInsn(Opcodes.DUP);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("com/mojang/blaze3d/platform/Window"),
+                mm("com/mojang/blaze3d/platform/Window", "getGuiScaledWidth"), "()I", false);
+            mv.visitVarInsn(Opcodes.ISTORE, 4);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("com/mojang/blaze3d/platform/Window"),
+                mm("com/mojang/blaze3d/platform/Window", "getGuiScaledHeight"), "()I", false);
+            mv.visitVarInsn(Opcodes.ISTORE, 5);
+        } else {
+            // 1.8-1.13: Use ScaledResolution or fixed fallback via GLFW
+            // Get framebuffer width/height via GLFW and compute scaled dimensions
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
+                mm("net/minecraft/client/Minecraft", "getInstance"),
+                md("()Lnet/minecraft/client/Minecraft;"), false);
+            mv.visitFieldInsn(Opcodes.GETFIELD, mc("net/minecraft/client/Minecraft"),
+                mf("net/minecraft/client/Minecraft", "displayWidth") != null ?
+                    mf("net/minecraft/client/Minecraft", "displayWidth") : "displayWidth", "I");
+            mv.visitVarInsn(Opcodes.ISTORE, 4);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
+                mm("net/minecraft/client/Minecraft", "getInstance"),
+                md("()Lnet/minecraft/client/Minecraft;"), false);
+            mv.visitFieldInsn(Opcodes.GETFIELD, mc("net/minecraft/client/Minecraft"),
+                mf("net/minecraft/client/Minecraft", "displayHeight") != null ?
+                    mf("net/minecraft/client/Minecraft", "displayHeight") : "displayHeight", "I");
+            mv.visitVarInsn(Opcodes.ISTORE, 5);
+        }
+    }
+
     private static void generateModMenuMethod(net.bytebuddy.jar.asm.ClassVisitor cv,
             String screenClass, String guiGraphicsType, String fontType, boolean hudBridge) {
         debugLog("[TrapGaint] Generating trapgaint$renderModMenu in " + screenClass
@@ -4891,104 +5155,7 @@ public class TrapGaintClientAgent {
         mv.visitVarInsn(Opcodes.ASTORE, 3);
 
         // local 4 = guiWidth, local 5 = guiHeight
-        if (mcVersionNum >= 12000) {
-            // 1.20+: gg.guiWidth() / gg.guiHeight()
-            mv.visitVarInsn(Opcodes.ALOAD, 2);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
-                mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "guiWidth") : "guiWidth", "()I", false);
-            mv.visitVarInsn(Opcodes.ISTORE, 4);
-            mv.visitVarInsn(Opcodes.ALOAD, 2);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, g,
-                mappingsLoaded ? mm("net/minecraft/client/gui/GuiGraphics", "guiHeight") : "guiHeight", "()I", false);
-            mv.visitVarInsn(Opcodes.ISTORE, 5);
-        } else if (mcVersionNum >= 11400) {
-            // 1.14-1.19: Minecraft.getInstance().<window>.getGuiScaledWidth()/Height()
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
-                mm("net/minecraft/client/Minecraft", "getInstance"),
-                md("()Lnet/minecraft/client/Minecraft;"), false);
-            if (mcVersionNum >= 11500) {
-                // 1.15+: getWindow() method
-                mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("net/minecraft/client/Minecraft"),
-                    mm("net/minecraft/client/Minecraft", "getWindow"),
-                    md("()Lcom/mojang/blaze3d/platform/Window;"), false);
-            } else {
-                // 1.14.x: public 'window' field (no getter exists yet)
-                mv.visitFieldInsn(Opcodes.GETFIELD, mc("net/minecraft/client/Minecraft"),
-                    mf("net/minecraft/client/Minecraft", "window"),
-                    "L" + mc("com/mojang/blaze3d/platform/Window") + ";");
-            }
-            mv.visitInsn(Opcodes.DUP);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("com/mojang/blaze3d/platform/Window"),
-                mm("com/mojang/blaze3d/platform/Window", "getGuiScaledWidth"), "()I", false);
-            mv.visitVarInsn(Opcodes.ISTORE, 4);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("com/mojang/blaze3d/platform/Window"),
-                mm("com/mojang/blaze3d/platform/Window", "getGuiScaledHeight"), "()I", false);
-            mv.visitVarInsn(Opcodes.ISTORE, 5);
-        } else {
-            // 1.8-1.13: Use ScaledResolution or fixed fallback via GLFW
-            // Get framebuffer width/height via GLFW and compute scaled dimensions
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
-                mm("net/minecraft/client/Minecraft", "getInstance"),
-                md("()Lnet/minecraft/client/Minecraft;"), false);
-            mv.visitFieldInsn(Opcodes.GETFIELD, mc("net/minecraft/client/Minecraft"),
-                mf("net/minecraft/client/Minecraft", "displayWidth") != null ?
-                    mf("net/minecraft/client/Minecraft", "displayWidth") : "displayWidth", "I");
-            mv.visitVarInsn(Opcodes.ISTORE, 4);
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
-                mm("net/minecraft/client/Minecraft", "getInstance"),
-                md("()Lnet/minecraft/client/Minecraft;"), false);
-            mv.visitFieldInsn(Opcodes.GETFIELD, mc("net/minecraft/client/Minecraft"),
-                mf("net/minecraft/client/Minecraft", "displayHeight") != null ?
-                    mf("net/minecraft/client/Minecraft", "displayHeight") : "displayHeight", "I");
-            mv.visitVarInsn(Opcodes.ISTORE, 5);
-        }
-
-        // === Icon registration (once) ===
-        net.bytebuddy.jar.asm.Label afterIconReg = new net.bytebuddy.jar.asm.Label();
-        mv.visitLdcInsn("trapgaint.icons.loaded");
-        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "getProperty",
-            "(Ljava/lang/String;)Ljava/lang/String;", false);
-        mv.visitJumpInsn(Opcodes.IFNONNULL, afterIconReg);
-        // Get TextureManager
-        mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
-            mm("net/minecraft/client/Minecraft", "getInstance"),
-            md("()Lnet/minecraft/client/Minecraft;"), false);
-        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("net/minecraft/client/Minecraft"),
-            mm("net/minecraft/client/Minecraft", "getTextureManager"),
-            md("()Lnet/minecraft/client/renderer/texture/TextureManager;"), false);
-        mv.visitVarInsn(Opcodes.ASTORE, 10);
-        // Register each icon
-        // Index 6 (the hub logo) uses menu-dragon.png — a 280x280 high-quality
-        // downscale of new-dragon.png generated at premain — because the full-res
-        // source aliases badly at the 70x70 draw size (nearest-neighbor, no mipmaps).
-        String[] iconNames = {"armour-hud", "portion", "ping", "cps", "keystroke", "co-ordinate", "menu-dragon", "capsule"};
-        for (int i = 0; i < iconNames.length; i++) {
-            mv.visitVarInsn(Opcodes.ALOAD, 10);
-            mv.visitIntInsn(Opcodes.BIPUSH, i);
-            mv.visitLdcInsn(iconNames[i]);
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, screenClass, "trapgaint$regIcon",
-                "(Ljava/lang/Object;ILjava/lang/String;)V", false);
-        }
-        // Register font texture overrides
-        String[][] fontTextures = {
-            {"font-ascii", "minecraft:textures/font/ascii.png"},
-            {"font-accented", "minecraft:textures/font/accented.png"},
-            {"font-nonlatin", "minecraft:textures/font/nonlatin_european.png"}
-        };
-        for (String[] ft2 : fontTextures) {
-            mv.visitVarInsn(Opcodes.ALOAD, 10);
-            mv.visitLdcInsn(ft2[0]);
-            mv.visitLdcInsn(ft2[1]);
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, screenClass, "trapgaint$regFontTex",
-                "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)V", false);
-        }
-        // Set loaded flag
-        mv.visitLdcInsn("trapgaint.icons.loaded");
-        mv.visitLdcInsn("true");
-        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "setProperty",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
-        mv.visitInsn(Opcodes.POP);
-        mv.visitLabel(afterIconReg);
+        emitGuiSize(mv, g);
 
         // === PoseStack scaling: normalize to virtual 960-wide coordinate space ===
         net.bytebuddy.jar.asm.Label afterScale = new net.bytebuddy.jar.asm.Label();
@@ -5104,6 +5271,61 @@ public class TrapGaintClientAgent {
         mv.visitVarInsn(Opcodes.ISTORE, 7);
 
         mv.visitLabel(afterScale);
+
+        // === Icon registration ===
+        // Runs after the scale block on purpose: iconsNeedRegister() has to know
+        // whether the 960-wide virtual space is active (local 9) to work out how
+        // many physical pixels the hub logo covers, and it resizes the logo PNG
+        // to that before the textures are read below.
+        net.bytebuddy.jar.asm.Label afterIconReg = new net.bytebuddy.jar.asm.Label();
+        mv.visitVarInsn(Opcodes.ALOAD, 0);
+        mv.visitVarInsn(Opcodes.ILOAD, 4);
+        mv.visitVarInsn(Opcodes.ILOAD, 9);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+            "org/trapgaint/client/agent/TrapGaintClientAgent", "iconsNeedRegister",
+            "(Ljava/lang/Object;II)Z", false);
+        mv.visitJumpInsn(Opcodes.IFEQ, afterIconReg);
+        // Get TextureManager
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, mc("net/minecraft/client/Minecraft"),
+            mm("net/minecraft/client/Minecraft", "getInstance"),
+            md("()Lnet/minecraft/client/Minecraft;"), false);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, mc("net/minecraft/client/Minecraft"),
+            mm("net/minecraft/client/Minecraft", "getTextureManager"),
+            md("()Lnet/minecraft/client/renderer/texture/TextureManager;"), false);
+        mv.visitVarInsn(Opcodes.ASTORE, 10);
+        // Register each icon
+        // Index 6 (the hub logo) uses menu-dragon.png, which iconsNeedRegister()
+        // keeps at the logo's real on-screen pixel size: DynamicTexture samples
+        // nearest-neighbor with no mipmaps, so anything other than 1:1 either
+        // aliases (downscale) or blocks up (upscale).
+        String[] iconNames = {"armour-hud", "portion", "ping", "cps", "keystroke", "co-ordinate", "menu-dragon", "capsule"};
+        for (int i = 0; i < iconNames.length; i++) {
+            mv.visitVarInsn(Opcodes.ALOAD, 10);
+            mv.visitIntInsn(Opcodes.BIPUSH, i);
+            mv.visitLdcInsn(iconNames[i]);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, screenClass, "trapgaint$regIcon",
+                "(Ljava/lang/Object;ILjava/lang/String;)V", false);
+        }
+        // Register font texture overrides
+        String[][] fontTextures = {
+            {"font-ascii", "minecraft:textures/font/ascii.png"},
+            {"font-accented", "minecraft:textures/font/accented.png"},
+            {"font-nonlatin", "minecraft:textures/font/nonlatin_european.png"}
+        };
+        for (String[] ft2 : fontTextures) {
+            mv.visitVarInsn(Opcodes.ALOAD, 10);
+            mv.visitLdcInsn(ft2[0]);
+            mv.visitLdcInsn(ft2[1]);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, screenClass, "trapgaint$regFontTex",
+                "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)V", false);
+        }
+        // Set loaded flag
+        mv.visitLdcInsn("trapgaint.icons.loaded");
+        mv.visitLdcInsn("true");
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "setProperty",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitLabel(afterIconReg);
 
         // nextStratum() only exists on 1.21.6+ (GUI strata rewrite) and unobf 26.x.
         // On 1.21-1.21.5 the mapping is absent, so mm() would fall back to the literal
@@ -5497,25 +5719,26 @@ public class TrapGaintClientAgent {
         mv.visitJumpInsn(Opcodes.IFEQ, notHubRender);
 
         // ======= HUB SCREEN RENDERING =======
-        // Blur-like overlay
-        emitFill(mv, g, -500, -500, 980, 1000, 0x55000000);
-        // Dragon logo — centered (70x70)
-        emitIconFromProperty(mv, g, "trapgaint.icon.6", 205, 40, 70, 70);
-        // "TRAPGAINT SETTINGS" button — transparent with black tint
-        emitFill(mv, g, 175, 118, 305, 142, 0x88000000);
-        // Button border (subtle white)
-        emitFill(mv, g, 175, 118, 305, 119, 0x22FFFFFF);
-        emitFill(mv, g, 175, 141, 305, 142, 0x22FFFFFF);
-        emitFill(mv, g, 175, 119, 176, 141, 0x22FFFFFF);
-        emitFill(mv, g, 304, 119, 305, 141, 0x22FFFFFF);
+        // Light dim backdrop, matching HudMods.renderMenu (0x30000000): the
+        // buttons below are wireframes, so the world has to stay readable.
+        emitFill(mv, g, -500, -500, 980, 1000, 0x30000000);
+        // Dragon logo — centered (HUB_LOGO_UNITS square, iconsNeedRegister sizes
+        // the texture to whatever that is in physical pixels)
+        emitIconFromProperty(mv, g, "trapgaint.icon.6",
+            240 - HUB_LOGO_UNITS / 2, 40, HUB_LOGO_UNITS, HUB_LOGO_UNITS);
+        // "TRAPGAINT SETTINGS" — transparent body, 1px 0x35FFFFFF outline, the
+        // same wireframe card the mods menu draws with outlineRect().
+        emitFill(mv, g, 175, 118, 305, 119, 0x35FFFFFF);
+        emitFill(mv, g, 175, 141, 305, 142, 0x35FFFFFF);
+        emitFill(mv, g, 175, 119, 176, 141, 0x35FFFFFF);
+        emitFill(mv, g, 304, 119, 305, 141, 0x35FFFFFF);
         // Button text
         emitCenteredText(mv, g, f, "TRAPGAINT SETTINGS", 240, 126, 0xFFFFFFFF);
         // "HUD EDITOR" button — same style, below
-        emitFill(mv, g, 175, 146, 305, 170, 0x88000000);
-        emitFill(mv, g, 175, 146, 305, 147, 0x22FFFFFF);
-        emitFill(mv, g, 175, 169, 305, 170, 0x22FFFFFF);
-        emitFill(mv, g, 175, 147, 176, 169, 0x22FFFFFF);
-        emitFill(mv, g, 304, 147, 305, 169, 0x22FFFFFF);
+        emitFill(mv, g, 175, 146, 305, 147, 0x35FFFFFF);
+        emitFill(mv, g, 175, 169, 305, 170, 0x35FFFFFF);
+        emitFill(mv, g, 175, 147, 176, 169, 0x35FFFFFF);
+        emitFill(mv, g, 304, 147, 305, 169, 0x35FFFFFF);
         emitCenteredText(mv, g, f, "HUD EDITOR", 240, 154, 0xFFFFFFFF);
 
         mv.visitJumpInsn(Opcodes.GOTO, afterRender);
@@ -5914,6 +6137,810 @@ public class TrapGaintClientAgent {
      * region. We fit the dragon (aspect-preserved) into a 4:1 canvas, split it down
      * the middle, and stack the two halves.
      */
+    // ======================= hub logo sizing =======================
+
+    /** Hub logo edge in the menu's coordinate space: virtual units while the
+     *  960-wide space is active, raw GUI pixels in the fallback path. */
+    static final int HUB_LOGO_UNITS = 70;
+
+    private static int hubLogoPx = 0;   // pixel edge of the registered texture
+    private static java.lang.reflect.Method mGlfwContext, mGlfwFramebuffer;
+    private static java.lang.reflect.Method mSetFilter;
+    private static boolean glfwSizeBroken = false;
+    private static boolean smoothBroken = false;
+
+    /**
+     * Gate for the generated screen renderer's icon-registration block: true on the
+     * first hub frame, and again whenever the logo's on-screen size has drifted far
+     * enough from the texture's pixel size to be worth a re-upload (window resize,
+     * fullscreen toggle, GUI-scale change). Resizes menu-dragon.png before returning
+     * true, so the registration that follows reads a file that matches the draw.
+     *
+     * @param screen    the screen/Gui instance, used only for its class loader
+     * @param guiWidth  Minecraft's GUI-scaled width
+     * @param scaleFlag 1 when the renderer's 960-wide virtual space is active
+     */
+    public static boolean iconsNeedRegister(Object screen, int guiWidth, int scaleFlag) {
+        try {
+            int want = hubLogoTargetPx(screen, guiWidth, scaleFlag);
+            if (hubLogoPx == 0) {
+                // First hub frame of the session. menu-dragon.png is whatever premain
+                // or an earlier session left in the temp dir, so measure it from the
+                // PNG header rather than assume, and only rewrite when it is off.
+                String dir = System.getProperty("trapgaint.icons.dir");
+                int have = dir == null ? 0 : pngWidth(new java.io.File(dir, "menu-dragon.png"));
+                hubLogoPx = have > 0 ? have : 280;
+                if (want > 0 && offBy(want, hubLogoPx) && writeMenuDragon(want)) hubLogoPx = want;
+                return true;
+            }
+            if (want > 0 && offBy(want, hubLogoPx) && writeMenuDragon(want)) {
+                hubLogoPx = want;
+                return true;   // re-register so the resized file gets uploaded
+            }
+            return false;
+        } catch (Throwable t) {
+            debugLog("[TrapGaint] iconsNeedRegister failed: " + t);
+            boolean first = hubLogoPx == 0;
+            hubLogoPx = 280;
+            return first;      // never lose the icons over a sizing problem
+        }
+    }
+
+    /** True when the two sizes differ by more than an eighth — enough to see, and
+     *  wide enough that window dragging cannot thrash the texture upload. */
+    private static boolean offBy(int want, int have) {
+        return want * 8 > have * 9 || want * 9 < have * 8;
+    }
+
+    /** Physical pixels the hub logo covers, or 0 when the framebuffer size is unknown. */
+    private static int hubLogoTargetPx(Object screen, int guiWidth, int scaleFlag) {
+        int fbW = framebufferWidth(screen);
+        if (fbW <= 0 || guiWidth <= 0) return 0;
+        // Scaled path: one virtual unit is fbW/960 physical pixels. Fallback path:
+        // the menu is drawn in raw GUI pixels, so one unit is fbW/guiWidth.
+        int span = scaleFlag != 0 ? 960 : guiWidth;
+        long px = (long) HUB_LOGO_UNITS * fbW / span;
+        if (px < 64) px = 64;
+        if (px > 1024) px = 1024;   // menu-dragon-src.png caps the available detail
+        return (int) px;
+    }
+
+    private static int framebufferWidth(Object screen) {
+        if (glfwSizeBroken) return 0;
+        try {
+            if (mGlfwContext == null) {
+                Class<?> glfw = null;
+                if (screen != null) {
+                    ClassLoader cl = screen.getClass().getClassLoader();
+                    if (cl != null) {
+                        try { glfw = cl.loadClass("org.lwjgl.glfw.GLFW"); }
+                        catch (Throwable ignored) { /* fall through to this loader */ }
+                    }
+                }
+                if (glfw == null) glfw = Class.forName("org.lwjgl.glfw.GLFW");
+                mGlfwContext = glfw.getMethod("glfwGetCurrentContext");
+                mGlfwFramebuffer = glfw.getMethod("glfwGetFramebufferSize",
+                    long.class, int[].class, int[].class);
+            }
+            long win = ((Long) mGlfwContext.invoke(null)).longValue();
+            if (win == 0L) return 0;
+            int[] w = new int[1], h = new int[1];
+            mGlfwFramebuffer.invoke(null, Long.valueOf(win), w, h);
+            return w[0];
+        } catch (Throwable t) {
+            glfwSizeBroken = true;
+            debugLog("[TrapGaint] framebuffer size unavailable, hub logo keeps its"
+                + " default size: " + t);
+            return 0;
+        }
+    }
+
+    /** PNG width straight out of the IHDR header, so measuring a file costs 24 bytes
+     *  instead of a full decode. 0 when the file is missing or is not a PNG. */
+    private static int pngWidth(java.io.File f) {
+        java.io.InputStream in = null;
+        try {
+            if (!f.isFile()) return 0;
+            in = new java.io.FileInputStream(f);
+            byte[] b = new byte[24];
+            int n = 0;
+            while (n < 24) {
+                int r = in.read(b, n, 24 - n);
+                if (r < 0) return 0;
+                n += r;
+            }
+            if ((b[0] & 0xFF) != 0x89 || b[1] != 'P' || b[2] != 'N' || b[3] != 'G') return 0;
+            return ((b[16] & 0xFF) << 24) | ((b[17] & 0xFF) << 16)
+                 | ((b[18] & 0xFF) << 8) | (b[19] & 0xFF);
+        } catch (Throwable t) {
+            return 0;
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Rewrites menu-dragon.png at px square, downscaled from the 1024px refit
+     *  source premain leaves next to it (the 3840px original only as a last resort —
+     *  decoding it on the render thread costs a visible stall). */
+    private static boolean writeMenuDragon(int px) {
+        return refitDragon("menu-dragon", px);
+    }
+
+    /** Cuts one of the dragon PNGs at px square from the best source available. The hub
+     *  logo and the title logo are sized independently, so each gets its own output
+     *  file and they never overwrite each other's size. */
+    private static boolean refitDragon(String outName, int px) {
+        try {
+            String dir = System.getProperty("trapgaint.icons.dir");
+            if (dir == null) return false;
+            java.io.File src = new java.io.File(dir, "menu-dragon-src.png");
+            if (!src.isFile()) src = new java.io.File(dir, "new-dragon.png");
+            if (!src.isFile()) return false;
+            java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(src);
+            if (img == null) return false;
+            javax.imageio.ImageIO.write(highQualityScale(img, px, px), "png",
+                new java.io.File(dir, outName + ".png"));
+            debugLog("[TrapGaint] " + outName + " refit to " + px + "x" + px
+                + " from " + src.getName());
+            return true;
+        } catch (Throwable t) {
+            debugLog("[TrapGaint] " + outName + " refit failed: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * Turns on bilinear filtering for the hub logo texture. Sizing it to the draw
+     * gets a 1:1 blit most of the time, but not always: the 960-wide virtual space
+     * puts the quad on fractional pixels, and a resize between registrations or a
+     * runtime that hides its framebuffer size leaves a real mismatch — GL_NEAREST
+     * renders either as dropped and doubled texel rows.
+     * AbstractTexture.setFilter(blur, mipmap) is absent from mappings.json, so it is
+     * matched by shape: (boolean, boolean)void is the only such method across the
+     * texture hierarchy on 1.14-1.21.5. On 1.21.6+ filtering moved into the render
+     * pipeline's sampler with no per-texture setter left, so this is a no-op there.
+     */
+    public static void smoothIcon(Object tex, int idx) {
+        if (tex == null || (idx != 6 && idx != TITLE_LOGO_IDX) || smoothBroken) return;
+        try {
+            // Resolve once, then reuse: a resize re-registers the logo, and the new
+            // texture object needs the same treatment or it drops back to nearest.
+            if (mSetFilter == null || !mSetFilter.getDeclaringClass().isInstance(tex)) {
+                java.lang.reflect.Method setFilter = null;
+                int matches = 0;
+                for (java.lang.reflect.Method m : tex.getClass().getMethods()) {
+                    Class<?>[] pt = m.getParameterTypes();
+                    if (pt.length != 2 || pt[0] != boolean.class || pt[1] != boolean.class
+                        || m.getReturnType() != void.class
+                        || java.lang.reflect.Modifier.isStatic(m.getModifiers())) continue;
+                    matches++;
+                    if (setFilter == null || m.getName().equals("setFilter")) setFilter = m;
+                }
+                if (setFilter == null) {
+                    smoothBroken = true;
+                    debugLog("[TrapGaint] no (ZZ)V setter on " + tex.getClass().getName()
+                        + "; hub logo keeps nearest sampling");
+                    return;
+                }
+                if (matches > 1 && !setFilter.getName().equals("setFilter")) {
+                    // Ambiguous shape with no deobfuscated name to break the tie: leave the
+                    // texture alone rather than call something else with (true, false).
+                    smoothBroken = true;
+                    debugLog("[TrapGaint] " + matches + " (ZZ)V candidates on "
+                        + tex.getClass().getName() + "; skipping hub logo filter");
+                    return;
+                }
+                mSetFilter = setFilter;
+                debugLog("[TrapGaint] hub logo filter -> linear via " + setFilter.getName());
+            }
+            mSetFilter.invoke(tex, Boolean.TRUE, Boolean.FALSE);   // blur, no mipmaps
+        } catch (Throwable t) {
+            smoothBroken = true;
+            debugLog("[TrapGaint] hub logo filter failed: " + t);
+        }
+    }
+
+    // ======================= title screen =======================
+
+    /** Icon slot for the title logo: one past the hub's eight, so the two dragons can
+     *  be cut to different sizes instead of fighting over menu-dragon.png. */
+    static final int TITLE_LOGO_IDX = 8;
+    static final String TITLE_LOGO_NAME = "title-dragon";
+    /** Breathing room between the logo and the top button, in GUI units. */
+    static final int TITLE_LOGO_GAP = 6;
+    static final int TITLE_LOGO_MIN = 24, TITLE_LOGO_MAX = 128;
+
+    private static int titleLogoPx = 0;      // pixel edge of the registered texture, -1 = no source
+    private static boolean titleLogoArmed = false;
+    private static int titleLogoX = 0, titleLogoY = 0;
+    private static boolean titleBroken = false;
+    private static boolean titleDrawBroken = false;
+
+    /**
+     * Per-frame entry point for the generated title renderer: re-stacks the buttons and
+     * works out the logo box above them. Returns the logo's edge in GUI units, or 0 to
+     * draw nothing (no room, or the layout is unreadable and there is nothing to size
+     * against). titleLogoX/titleLogoY carry the position for the same frame.
+     */
+    public static int titleFrame(Object screen, int guiWidth, int guiHeight) {
+        if (titleBroken || screen == null || guiWidth <= 0 || guiHeight <= 0) return 0;
+        try {
+            if (!isTitleScreen(screen)) return 0;
+            int topY = layoutTitle(screen, guiWidth, guiHeight);
+            // The buttons are restacked whatever happens to the logo: a blit that will
+            // not work on this era is no reason to hand back a broken menu.
+            if (titleDrawBroken) return 0;
+            // Vanilla's own first-row formula, for a title screen whose widgets we
+            // could not read: the logo still gets a sane box.
+            if (topY <= 0) topY = guiHeight / 4 + 48;
+            int units = topY - 2 * TITLE_LOGO_GAP;
+            if (units > guiWidth / 3) units = guiWidth / 3;
+            if (units > TITLE_LOGO_MAX) units = TITLE_LOGO_MAX;
+            if (units < TITLE_LOGO_MIN) return 0;
+            titleLogoX = guiWidth / 2 - units / 2;
+            titleLogoY = (topY - units) / 2;
+            if (titleLogoY < 1) titleLogoY = 1;
+            sizeTitleLogo(screen, guiWidth, units);
+            return titleLogoPx > 0 ? units : 0;      // no cut, nothing to blit
+        } catch (Throwable t) {
+            titleBroken = true;
+            debugLog("[TrapGaint] title frame failed, logo and restack off: " + t);
+            return 0;
+        }
+    }
+
+    public static int titleLogoX() { return titleLogoX; }
+
+    private static Class<?> titleYes, titleNo;
+
+    /** Whether this screen is the title screen. The hook is on the base Screen, so it
+     *  runs for the pause menu and every inventory too; they are told apart by the
+     *  receiver's class - the mapped name on an obfuscated build, the readable one
+     *  otherwise - checked up the hierarchy so a mod's own main-menu subclass still
+     *  counts. Cached per class, since this is asked every frame. */
+    private static boolean isTitleScreen(Object screen) {
+        Class<?> c = screen.getClass();
+        if (c == titleYes) return true;
+        if (c == titleNo) return false;
+        String mapped = mc("net/minecraft/client/gui/screens/TitleScreen");
+        if (mapped != null) mapped = mapped.replace('/', '.');
+        for (Class<?> k = c; k != null && k != Object.class; k = k.getSuperclass()) {
+            String n = k.getName();
+            if (n.equals(mapped) || n.endsWith("TitleScreen") || n.endsWith("GuiMainMenu")) {
+                titleYes = c;
+                return true;
+            }
+        }
+        titleNo = c;
+        return false;
+    }
+
+    public static int titleLogoY() { return titleLogoY; }
+
+    /** Catch handler for the generated title renderer: reports the first failure and
+     *  stops asking for the logo, so a blit that cannot work on this build costs one
+     *  line in the log instead of one per frame. The button restack keeps running. */
+    public static void titleDrawFailed(Throwable t) {
+        if (!titleDrawBroken) debugLog("[TrapGaint] title logo draw off: " + t);
+        titleDrawBroken = true;
+    }
+
+    /** Gate for the generated renderer's registration block: true once after the title
+     *  logo PNG has been (re)cut, so the texture upload follows the file. */
+    public static boolean titleIconNeedRegister() {
+        boolean armed = titleLogoArmed;
+        titleLogoArmed = false;
+        return armed;
+    }
+
+    // The Dark Theme is a multiplier the agent patches into the drawing layer and
+    // HudMods switches on for a whole screen pass. The logo is drawn from inside
+    // that pass, so it came out dimmed along with the chrome the theme exists to
+    // dim - the hub already sidesteps this by turning the theme off while it is
+    // open, and the logo needs the same for the length of one blit.
+    private static java.lang.reflect.Field titleTintField;
+    private static boolean titleTintProbed, titleTintBroken;
+
+    /** Parks the dark theme's multiplier for the logo blit and reports what it was,
+     *  or 0 when the theme is off, absent, or unreachable - the value titleTintOn
+     *  needs to put it back. The field belongs to whichever class tintTransform
+     *  patched, which is not always the one the hook hands us: on 26.x the blits
+     *  live in an extractor beside the graphics object. */
+    public static int titleTintOff(Object screen) {
+        try {
+            if (titleTintBroken) return 0;
+            if (!titleTintProbed) {
+                titleTintProbed = true;
+                String owner = System.getProperty("trapgaint.guitint");
+                if (owner == null) { titleTintBroken = true; return 0; }
+                ClassLoader cl = screen != null ? screen.getClass().getClassLoader() : null;
+                if (cl == null) cl = ClassLoader.getSystemClassLoader();
+                java.lang.reflect.Field f = Class.forName(owner.replace('/', '.'), false, cl)
+                    .getDeclaredField("trapgaint$k");
+                f.setAccessible(true);
+                titleTintField = f;
+                debugLog("[TrapGaint] title logo will bypass the dark theme in " + owner);
+            }
+            if (titleTintField == null) return 0;
+            int k = titleTintField.getInt(null);
+            if (k > 0) titleTintField.setInt(null, 0);
+            return k;
+        } catch (Throwable t) {
+            titleTintBroken = true;
+            titleTintField = null;
+            debugLog("[TrapGaint] title logo cannot bypass the dark theme: " + t);
+            return 0;
+        }
+    }
+
+    /** Hands the multiplier back whatever titleTintOff took off it. A 0 means there
+     *  was nothing on, so the theme's own bookkeeping is left exactly as it was. */
+    public static void titleTintOn(int k) {
+        try {
+            if (k > 0 && titleTintField != null) titleTintField.setInt(null, k);
+        } catch (Throwable ignored) {}
+    }
+
+    /** Keeps title-dragon.png at the logo's real pixel size, the way iconsNeedRegister
+     *  does for the hub. Unlike the hub's there is no premain-written default, so the
+     *  first title frame of a session always cuts one. */
+    private static void sizeTitleLogo(Object screen, int guiWidth, int units) {
+        int want = titleLogoTargetPx(screen, guiWidth, units);
+        if (titleLogoPx < 0) return;                 // nothing to cut from, asked already
+        if (titleLogoPx == 0) {
+            String dir = System.getProperty("trapgaint.icons.dir");
+            int have = dir == null ? 0
+                : pngWidth(new java.io.File(dir, TITLE_LOGO_NAME + ".png"));
+            if (have > 0 && !offBy(want, have)) {
+                titleLogoPx = have;                  // a previous session left a usable cut
+                titleLogoArmed = true;
+                return;
+            }
+            if (refitDragon(TITLE_LOGO_NAME, want)) {
+                titleLogoPx = want;
+                titleLogoArmed = true;
+            } else {
+                titleLogoPx = have > 0 ? have : -1;
+                titleLogoArmed = have > 0;
+            }
+            return;
+        }
+        if (offBy(want, titleLogoPx) && refitDragon(TITLE_LOGO_NAME, want)) {
+            titleLogoPx = want;
+            titleLogoArmed = true;                   // re-register so the new cut uploads
+        }
+    }
+
+    /** Physical pixels the title logo covers. It is drawn in raw GUI coordinates, so a
+     *  unit is fbW/guiWidth pixels; without a framebuffer size, assume GUI scale 2. */
+    private static int titleLogoTargetPx(Object screen, int guiWidth, int units) {
+        int fbW = framebufferWidth(screen);
+        long px = fbW > 0 ? (long) units * fbW / guiWidth : (long) units * 2;
+        if (px < 64) px = 64;
+        if (px > 1024) px = 1024;    // menu-dragon-src.png caps the available detail
+        return (int) px;
+    }
+
+    private static java.lang.reflect.Field wgX, wgY, wgW, wgH;
+    private static Class<?> wgOwner;
+    private static boolean titleLayoutBroken = false;
+    private static java.lang.ref.WeakReference<Object> titleScreenRef;
+    private static Object[] titleWidgets;
+    private static int[][] titleWas, titleNow;
+    private static int titleSw = -1, titleSh = -1, titleTopY = -1;
+
+    /**
+     * Re-stacks the title screen's buttons and returns the y of the topmost row, which
+     * is what decides how much room is left for the logo. Vanilla puts Options... and
+     * Quit Game in one half-width row flanked by two square icon buttons; both become
+     * full-width rows below the Singleplayer/Multiplayer stack, with the icon buttons
+     * moved out to flank the first of them. Returns -1 when the layout could not be
+     * read, and writes nothing unless the geometry fields calibrate cleanly, so an
+     * unfamiliar title screen is left exactly as it was.
+     */
+    private static int layoutTitle(Object screen, int sw, int sh) {
+        if (titleLayoutBroken) return -1;
+        try {
+            java.util.List<Object> found = titleWidgetList(screen);
+            if (found.size() < 3) return -1;      // still initialising, or not a menu
+            if (!calibrateWidgets(found, sw, sh)) {
+                titleLayoutBroken = true;
+                return -1;
+            }
+            Object[] now = found.toArray();
+            // The game rebuilds every widget on resize and on screen re-entry, so the
+            // untouched geometry to plan from is only reusable while the same objects
+            // are still carrying what we last wrote.
+            boolean same = titleWidgets != null && titleScreenRef != null
+                && titleScreenRef.get() == screen && sameRefs(now, titleWidgets)
+                && stillApplied(now);
+            if (same && sw == titleSw && sh == titleSh) return titleTopY;
+            int[][] basis = same ? titleWas : readGeometry(now);
+            int top = restackTitle(now, basis, sw, sh);
+            titleScreenRef = new java.lang.ref.WeakReference<Object>(screen);
+            titleWidgets = now;
+            titleWas = basis;
+            titleNow = readGeometry(now);
+            titleSw = sw;
+            titleSh = sh;
+            titleTopY = top;
+            return top;
+        } catch (Throwable t) {
+            titleLayoutBroken = true;
+            debugLog("[TrapGaint] title relayout off: " + t);
+            return -1;
+        }
+    }
+
+    /** Every widget-shaped object in the screen's own List fields (children, buttons,
+     *  renderables, narratables — which of them exist depends on the era), in field
+     *  order and de-duplicated. */
+    private static java.util.List<Object> titleWidgetList(Object screen) {
+        java.util.List<Object> out = new java.util.ArrayList<Object>();
+        java.util.IdentityHashMap<Object,Object> seen = new java.util.IdentityHashMap<Object,Object>();
+        for (Class<?> c = screen.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                if (!java.util.List.class.isAssignableFrom(f.getType())) continue;
+                Object value;
+                try {
+                    f.setAccessible(true);
+                    value = f.get(screen);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (!(value instanceof java.util.List)) continue;
+                for (Object o : (java.util.List<?>) value) {
+                    if (o == null || seen.containsKey(o)) continue;
+                    if (o.getClass().getName().startsWith("java.")) continue;
+                    if (!looksLikeWidget(o)) continue;
+                    seen.put(o, o);
+                    out.add(o);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** A widget here is anything carrying at least four instance ints — enough to hold
+     *  x/y/width/height. The lambdas and narration entries those same lists hold have
+     *  none, so they drop out before calibration ever sees them. */
+    private static boolean looksLikeWidget(Object o) {
+        int ints = 0;
+        for (Class<?> c = o.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                if (f.getType() == int.class
+                    && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) ints++;
+            }
+        }
+        return ints >= 4;
+    }
+
+    /** Finds the x/y/width/height fields on the title screen's widgets. Widget geometry
+     *  is absent from mappings.json and the widget base class carries unrelated ints
+     *  (tab-order group, blit offset), so the four are identified by value: the widest
+     *  widgets are the full-width rows, and those are horizontally centred, share one
+     *  height, and sit at distinct heights, while no widget leaves the screen. Two
+     *  quadruples that both fit means we cannot tell which is which, and the screen is
+     *  left alone. Resolved once, then reused for every widget of that class. */
+    private static boolean calibrateWidgets(java.util.List<Object> ws, int sw, int sh) {
+        int n = ws.size();
+        if (wgX != null && wgOwner != null) {
+            boolean all = true;
+            for (int i = 0; i < n; i++) if (!wgOwner.isInstance(ws.get(i))) { all = false; break; }
+            if (all) return true;
+        }
+        java.util.List<java.lang.reflect.Field> cands =
+            new java.util.ArrayList<java.lang.reflect.Field>();
+        for (Class<?> c = ws.get(0).getClass(); c != null && c != Object.class;
+                c = c.getSuperclass()) {
+            boolean shared = true;
+            for (int i = 1; i < n; i++) if (!c.isInstance(ws.get(i))) { shared = false; break; }
+            if (!shared) continue;            // a subclass's own field: not on every widget
+            for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                if (f.getType() != int.class
+                    || java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                try { f.setAccessible(true); } catch (Throwable ignored) { continue; }
+                cands.add(f);
+            }
+        }
+        if (cands.size() < 4 || cands.size() > 14) {
+            debugLog("[TrapGaint] title widgets share " + cands.size()
+                + " int fields; not calibrating");
+            return false;
+        }
+        int[][] v = new int[cands.size()][n];
+        try {
+            for (int f = 0; f < cands.size(); f++)
+                for (int i = 0; i < n; i++) v[f][i] = cands.get(f).getInt(ws.get(i));
+        } catch (Throwable t) {
+            debugLog("[TrapGaint] title widget fields unreadable: " + t);
+            return false;
+        }
+        // A deobfuscated build says which is which outright; obfuscated ones get the
+        // value search below.
+        int nx = fieldNamed(cands, "x"), ny = fieldNamed(cands, "y"),
+            nw = fieldNamed(cands, "width"), nh = fieldNamed(cands, "height");
+        if (nx >= 0 && ny >= 0 && nw >= 0 && nh >= 0
+            && fitsGeometry(v, nx, ny, nw, nh, sw, sh, n))
+            return useWidgetFields(cands, nx, ny, nw, nh);
+        int[] pick = null;
+        int fits = 0;
+        for (int xi = 0; xi < v.length; xi++) {
+            for (int yi = 0; yi < v.length; yi++) {
+                if (yi == xi) continue;
+                for (int wi = 0; wi < v.length; wi++) {
+                    if (wi == xi || wi == yi) continue;
+                    for (int hi = 0; hi < v.length; hi++) {
+                        if (hi == xi || hi == yi || hi == wi) continue;
+                        if (!fitsGeometry(v, xi, yi, wi, hi, sw, sh, n)) continue;
+                        if (++fits > 1) {
+                            debugLog("[TrapGaint] title widget geometry is ambiguous ("
+                                + cands.get(pick[0]).getName() + "/" + cands.get(pick[1]).getName()
+                                + "/" + cands.get(pick[2]).getName() + "/" + cands.get(pick[3]).getName()
+                                + " and " + cands.get(xi).getName() + "/" + cands.get(yi).getName()
+                                + "/" + cands.get(wi).getName() + "/" + cands.get(hi).getName()
+                                + "); leaving the title screen alone");
+                            dumpTitleGeometry(ws, cands, v, n);
+                            return false;
+                        }
+                        pick = new int[] {xi, yi, wi, hi};
+                    }
+                }
+            }
+        }
+        if (pick == null) {
+            debugLog("[TrapGaint] title widget geometry did not calibrate against "
+                + sw + "x" + sh);
+            dumpTitleGeometry(ws, cands, v, n);
+            return false;
+        }
+        return useWidgetFields(cands, pick[0], pick[1], pick[2], pick[3]);
+    }
+
+    private static int fieldNamed(java.util.List<java.lang.reflect.Field> cands, String name) {
+        for (int i = 0; i < cands.size(); i++)
+            if (cands.get(i).getName().equals(name)) return i;
+        return -1;
+    }
+
+    private static boolean useWidgetFields(java.util.List<java.lang.reflect.Field> cands,
+            int xi, int yi, int wi, int hi) {
+        wgX = cands.get(xi);
+        wgY = cands.get(yi);
+        wgW = cands.get(wi);
+        wgH = cands.get(hi);
+        wgOwner = wgX.getDeclaringClass();
+        debugLog("[TrapGaint] title widget geometry: " + wgX.getName() + "/" + wgY.getName()
+            + "/" + wgW.getName() + "/" + wgH.getName() + " on " + wgOwner.getName());
+        return true;
+    }
+
+    /** Whether one assignment of four int fields to x/y/width/height describes a button
+     *  menu: everything on screen, button-sized, and at least two widest rows centred
+     *  in a stack. */
+    private static boolean fitsGeometry(int[][] v, int xi, int yi, int wi, int hi,
+            int sw, int sh, int n) {
+        return rowGeometry(v, xi, yi, wi, hi, sw, sh, n, null) > 0;
+    }
+
+    /** The width of the title screen's full-width menu rows: the widest width, at least
+     *  100 and no wider than the screen, that two or more on-screen widgets share as a
+     *  horizontally centred, equal-height stack spanning more than one height. Widgets
+     *  that do not join that stack are ignored rather than taken as proof this is not a
+     *  title menu, which matters twice over - the widest widget on the screen is not a
+     *  row (from 1.19 on the copyright line is a widget of its own, 204px wide against
+     *  the font this agent installs where the rows are 200), and other agents and mods
+     *  add widgets of their own that no rule here can predict. Returns 0 when there is
+     *  no such stack; rowH, when given, takes the shared row height. */
+    private static int rowGeometry(int[][] v, int xi, int yi, int wi, int hi,
+            int sw, int sh, int n, int[] rowH) {
+        int best = 0;
+        for (int i = 0; i < n; i++) {
+            int wide = v[wi][i];
+            if (wide < 100 || wide > sw || wide <= best) continue;
+            int mid = (sw - wide) / 2;
+            for (int p = 0; p < n; p++) {
+                int h = v[hi][p];
+                if (v[wi][p] != wide || h < 4 || h > 64) continue;
+                int rows = 0, lo = Integer.MAX_VALUE, hy = Integer.MIN_VALUE;
+                for (int j = 0; j < n; j++) {
+                    if (v[wi][j] != wide || v[hi][j] != h) continue;
+                    if (Math.abs(v[xi][j] - mid) > 1) continue;
+                    int y = v[yi][j];
+                    if (y < 0 || y + h > sh) continue;
+                    rows++;
+                    if (y < lo) lo = y;
+                    if (y > hy) hy = y;
+                }
+                if (rows >= 2 && hy > lo) {
+                    best = wide;
+                    if (rowH != null) rowH[0] = h;
+                    break;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** One-shot diagnostic for a calibration failure: every candidate int field and its
+     *  value on every title widget, so the widget that does not fit can be named from
+     *  the log rather than guessed at. */
+    private static void dumpTitleGeometry(java.util.List<Object> ws,
+            java.util.List<java.lang.reflect.Field> cands, int[][] v, int n) {
+        StringBuilder head = new StringBuilder("[TrapGaint] title geometry dump, "
+            + n + " widgets, fields:");
+        for (int f = 0; f < cands.size(); f++)
+            head.append(' ').append(cands.get(f).getName());
+        debugLog(head.toString());
+        for (int i = 0; i < n; i++) {
+            StringBuilder r = new StringBuilder("[TrapGaint]   ");
+            r.append(ws.get(i).getClass().getName()).append(':');
+            for (int f = 0; f < cands.size(); f++) r.append(' ').append(v[f][i]);
+            debugLog(r.toString());
+        }
+    }
+
+    /** {x, y, width, height} per widget, in the order the list gave them. */
+    private static int[][] readGeometry(Object[] ws) throws Exception {
+        int[][] g = new int[ws.length][4];
+        for (int i = 0; i < ws.length; i++) {
+            g[i][0] = wgX.getInt(ws[i]);
+            g[i][1] = wgY.getInt(ws[i]);
+            g[i][2] = wgW.getInt(ws[i]);
+            g[i][3] = wgH.getInt(ws[i]);
+        }
+        return g;
+    }
+
+    private static boolean sameRefs(Object[] a, Object[] b) {
+        if (a == null || b == null || a.length != b.length) return false;
+        for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    /** Whether the widgets still sit where we last put them. Vanilla re-runs its own
+     *  layout on a resize and some mods re-place buttons every frame; either way the
+     *  geometry we recorded as "ours" is gone and the next restack has to measure a
+     *  fresh basis instead of stacking on top of its own output. */
+    private static boolean stillApplied(Object[] ws) throws Exception {
+        if (titleNow == null || titleNow.length != ws.length) return false;
+        int[][] g = readGeometry(ws);
+        for (int i = 0; i < ws.length; i++)
+            for (int k = 0; k < 4; k++) if (g[i][k] != titleNow[i][k]) return false;
+        return true;
+    }
+
+    /** Re-places the title screen's buttons from their vanilla geometry: the narrow rows
+     *  vanilla pairs on one line (Options... and Quit Game) become full-width rows
+     *  continuing the Singleplayer/Multiplayer stack, and the icon buttons that shared
+     *  that line move out to flank the first of them. Everything is derived from the
+     *  basis geometry rather than from the widgets' current values, so running it again
+     *  on the same basis lands in the same place. Only the menu is touched: a row has to
+     *  match the calibrated row height, which keeps the copyright line out of the stack
+     *  (it is wider than a row but only half as tall), and an icon has to share the
+     *  paired line. Returns the top of the finished stack, which is the room the logo
+     *  gets. */
+    private static int restackTitle(Object[] ws, int[][] basis, int sw, int sh)
+            throws Exception {
+        int n = ws.length;
+        int[][] v = new int[4][n];
+        for (int i = 0; i < n; i++)
+            for (int f = 0; f < 4; f++) v[f][i] = basis[i][f];
+        int[] rh = new int[1];
+        int wide = rowGeometry(v, 0, 1, 2, 3, sw, sh, n, rh);
+        if (wide <= 0) return -1;               // no full-width stack to continue
+        int rowH = rh[0];
+        int[] full = new int[n], half = new int[n], small = new int[n];
+        boolean[] taken = new boolean[n];
+        int nf = 0, nh = 0, ns = 0;
+        for (int i = 0; i < n; i++) {
+            if (basis[i][3] != rowH) continue;                  // not a menu row at all
+            int w = basis[i][2];
+            boolean ctr = Math.abs(basis[i][0] - (sw - w) / 2) <= 1;
+            if (ctr && w <= wide && w * 4 >= wide * 3) { full[nf++] = i; taken[i] = true; }
+            else if (w * 3 >= wide) { half[nh++] = i; taken[i] = true; }
+        }
+        int top = Integer.MAX_VALUE;
+        for (int i = 0; i < nf; i++) if (basis[full[i]][1] < top) top = basis[full[i]][1];
+        // No stack, or nothing paired up on one line: leave the screen as vanilla drew
+        // it and just report where its buttons start.
+        if (nf == 0 || nh == 0) return top == Integer.MAX_VALUE ? -1 : top;
+        sortByY(basis, full, nf);
+        sortByY(basis, half, nh);
+        // The icons to move are the narrow widgets sharing the line vanilla paired on;
+        // anything else is not part of the menu and stays exactly where it was drawn.
+        // The line vanilla paired on is the y most of the narrow rows share; narrow
+        // widgets sitting anywhere else belong to something other than this menu.
+        int pairY = basis[half[0]][1], pairN = 0;
+        for (int i = 0; i < nh; i++) {
+            int y = basis[half[i]][1], c = 0;
+            for (int j = 0; j < nh; j++) if (basis[half[j]][1] == y) c++;
+            if (c > pairN) { pairN = c; pairY = y; }
+        }
+        int keepH = 0;
+        for (int i = 0; i < nh; i++) {
+            int ix = half[i];
+            if (basis[ix][1] == pairY) half[keepH++] = ix;
+            else taken[ix] = false;
+        }
+        nh = keepH;
+        for (int i = 0; i < n; i++)
+            if (!taken[i] && basis[i][2] < wide
+                && basis[i][1] < pairY + rowH && basis[i][1] + basis[i][3] > pairY)
+                small[ns++] = i;
+        sortByY(basis, small, ns);
+
+        int rowW = wide, rowX = (sw - wide) / 2;
+        int lastFullY = basis[full[nf - 1]][1];
+        int step = rowH + 4;                                // the stack's own row pitch
+        for (int i = 1; i < nf; i++) {
+            int d = basis[full[i]][1] - basis[full[i - 1]][1];
+            if (d > 0 && d < step) step = d;
+        }
+        if (step < rowH + 1) step = rowH + 4;               // overlapping rows: use vanilla's
+        int firstNewY = lastFullY + step;
+        // Growing the stack downwards can run off the bottom; give back as much of the
+        // top margin as it takes, but never more (the logo can shrink, the buttons
+        // cannot leave the screen).
+        int slide = 0;
+        int bottom = lastFullY + step * nh + rowH;
+        if (bottom > sh - 2) {
+            slide = bottom - (sh - 2);
+            if (slide > top - 1) slide = top - 1;
+            if (slide < 0) slide = 0;
+        }
+
+        for (int i = 0; i < nf; i++)
+            place(ws[full[i]], basis[full[i]][0], basis[full[i]][1] - slide,
+                basis[full[i]][2], basis[full[i]][3]);
+        for (int k = 0; k < nh; k++)
+            place(ws[half[k]], rowX, firstNewY - slide + step * k, rowW, rowH);
+
+        // Two icons fit either side of the first new row; anything else (or a screen too
+        // narrow for the margins) goes down the right edge, out of the stack's way.
+        boolean flank = ns == 2 && rowX - 4 - basis[small[0]][2] >= 0
+            && rowX + rowW + 4 + basis[small[1]][2] <= sw;
+        if (flank) {
+            for (int j = 0; j < 2; j++) {
+                int w = basis[small[j]][2], h = basis[small[j]][3];
+                place(ws[small[j]], j == 0 ? rowX - 4 - w : rowX + rowW + 4,
+                    firstNewY - slide + (rowH - h) / 2, w, h);
+            }
+        } else {
+            int y = 2;
+            for (int j = 0; j < ns; j++) {
+                int w = basis[small[j]][2], h = basis[small[j]][3];
+                place(ws[small[j]], sw - 2 - w, y, w, h);
+                y += h + 2;
+            }
+        }
+        int newTop = top - slide;
+        return newTop < 1 ? 1 : newTop;
+    }
+
+    private static void place(Object widget, int x, int y, int w, int h) throws Exception {
+        wgX.setInt(widget, x);
+        wgY.setInt(widget, y);
+        wgW.setInt(widget, w);
+        wgH.setInt(widget, h);
+    }
+
+    /** Insertion sort of an index array into reading order (top to bottom, then left to
+     *  right), so a row's buttons come out in the order they were drawn in. */
+    private static void sortByY(int[][] basis, int[] idx, int count) {
+        for (int i = 1; i < count; i++) {
+            int v = idx[i], j = i - 1;
+            while (j >= 0 && (basis[idx[j]][1] > basis[v][1]
+                    || (basis[idx[j]][1] == basis[v][1] && basis[idx[j]][0] > basis[v][0]))) {
+                idx[j + 1] = idx[j];
+                j--;
+            }
+            idx[j + 1] = v;
+        }
+    }
+
+
     /**
      * Scales an image to the target size with minimal aliasing. A single bicubic
      * step from a very large source (3840px) down to ~1024px still leaves shimmer;

@@ -187,6 +187,30 @@ public final class HudMods {
         catch (ClassNotFoundException e) { return cl.loadClass(obf.replace('/', '.')); }
     }
 
+    /** Chooses between methods that share one shape. The mapped or deobfuscated
+     *  name comes first, because OptiFine patches the vanilla GUI classes and adds
+     *  its own methods with identical shapes while getMethods() order is
+     *  unspecified: on 1.19.4 a shape-only match handed back an outline helper
+     *  instead of fill, so every HUD plate, border and crosshair drew as a hollow
+     *  box that grew with its coordinates. When no name matches (a version with no
+     *  mapping for it), take the lexicographically smallest name — obfuscation
+     *  runs a, b, c... over the members the class declares itself, so the vanilla
+     *  one sorts ahead of anything a patch appends. */
+    static java.lang.reflect.Method pickShaped(
+            java.util.List<java.lang.reflect.Method> cands, String mapped, String plain, String what) {
+        java.lang.reflect.Method byShape = null;
+        for (int i = 0; i < cands.size(); i++) {
+            java.lang.reflect.Method m = cands.get(i);
+            String n = m.getName();
+            if (n.equals(plain) || n.equals(mapped)) return m;
+            if (byShape == null || n.compareTo(byShape.getName()) < 0) byShape = m;
+        }
+        if (cands.size() > 1) TrapGaintClientAgent.debugLog("[TrapGaint] HudMods: " + what
+            + " matched by shape only, " + cands.size() + " candidates, chose "
+            + (byShape == null ? "none" : byShape.getName()));
+        return byShape;
+    }
+
     private static void resolveDraw(Object gfx) {
         if (drawResolved || drawBroken) return;
         try {
@@ -247,18 +271,18 @@ public final class HudMods {
             // the mapped/named method; fall back to shape only if no name matches.
             String fillName = TrapGaintClientAgent.mm("net/minecraft/client/gui/GuiGraphics", "fill");
             String dsName = TrapGaintClientAgent.mm("net/minecraft/client/gui/GuiGraphics", "drawString");
-            java.lang.reflect.Method fillByShape = null;
+            java.util.List<java.lang.reflect.Method> fillCands =
+                new java.util.ArrayList<java.lang.reflect.Method>();
             for (java.lang.reflect.Method m : gfx.getClass().getMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if (pt.length == 5 && pt[0] == int.class && pt[1] == int.class
                     && pt[2] == int.class && pt[3] == int.class && pt[4] == int.class
                     && m.getReturnType() == void.class) {
                     modernEra = true;
-                    if (fillByShape == null) fillByShape = m;
-                    if (m.getName().equals("fill") || m.getName().equals(fillName)) { mFill = m; break; }
+                    fillCands.add(m);
                 }
             }
-            if (mFill == null) mFill = fillByShape;
+            mFill = pickShaped(fillCands, fillName, "fill", "GuiGraphics.fill");
             if (modernEra) {
                 // drawString/text(Font, String, int, int, int) — never use a centered overload
                 java.lang.reflect.Method dsByShape = null;
@@ -337,24 +361,42 @@ public final class HudMods {
                 }
                 if (mDrawString == null) mDrawString = anyShape;
                 if (mDrawFlat == null) mDrawFlat = mDrawString;
-                // GuiComponent.fill(PoseStack, int, int, int, int, int) — static
+                // GuiComponent.fill(PoseStack, int, int, int, int, int) — static.
+                // OptiFine patches this class and adds a second public static method
+                // with the very same shape that takes (x, y, width, height, argb) and
+                // strokes an outline, so a shape-only match turned every plate, border
+                // and crosshair into a hollow box on 1.19.4. Vanilla declares exactly
+                // one static (PoseStack,int,int,int,int,int)V and the JVM forbids a
+                // second method with the same name and descriptor, so name plus shape
+                // identifies fill exactly.
                 Class<?> guiComp = load(cl, "net/minecraft/client/gui/GuiComponent");
+                String gcFill = TrapGaintClientAgent.mm("net/minecraft/client/gui/GuiComponent", "fill");
+                java.util.List<java.lang.reflect.Method> gcFillCands =
+                    new java.util.ArrayList<java.lang.reflect.Method>();
                 for (java.lang.reflect.Method m : guiComp.getMethods()) {
                     Class<?>[] pt = m.getParameterTypes();
-                    if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) && pt.length == 6
-                        && pt[0].isAssignableFrom(gfx.getClass())
-                        && pt[1] == int.class && pt[2] == int.class && pt[3] == int.class
-                        && pt[4] == int.class && pt[5] == int.class) { mFill = m; break; }
+                    if (!java.lang.reflect.Modifier.isStatic(m.getModifiers()) || pt.length != 6
+                        || !pt[0].isAssignableFrom(gfx.getClass())
+                        || pt[1] != int.class || pt[2] != int.class || pt[3] != int.class
+                        || pt[4] != int.class || pt[5] != int.class
+                        || m.getReturnType() != void.class) continue;
+                    gcFillCands.add(m);
                 }
+                mFill = pickShaped(gcFillCands, gcFill, "fill", "GuiComponent.fill");
             }
 
-            // Font.width(String)
+            // Font.width(String) — width() is overloaded over String, Component and
+            // FormattedCharSequence, so a mapping that names the wrong overload used to
+            // leave this null and every plate fell back to a 6px-per-character guess.
+            // Only the String overload has this shape.
             String wName = TrapGaintClientAgent.mm("net/minecraft/client/gui/Font", "width");
+            java.util.List<java.lang.reflect.Method> widthCands =
+                new java.util.ArrayList<java.lang.reflect.Method>();
             for (java.lang.reflect.Method m : fontClass.getMethods()) {
                 if (m.getParameterCount() == 1 && m.getParameterTypes()[0] == String.class
-                    && m.getReturnType() == int.class
-                    && (m.getName().equals("width") || m.getName().equals(wName))) { mFontWidth = m; break; }
+                    && m.getReturnType() == int.class) widthCands.add(m);
             }
+            mFontWidth = pickShaped(widthCands, wName, "width", "Font.width");
 
             if (mFill == null || mDrawString == null) {
                 TrapGaintClientAgent.debugLog("[TrapGaint] HudMods: draw methods unresolved (era="
@@ -687,11 +729,7 @@ public final class HudMods {
             if (fPlayer == null) { playerBroken = true; return; }
             fPlayer.setAccessible(true);
 
-            Class<?> root = entityRootOf(fPlayer.getType());
-            if (root == null) { playerBroken = true; return; }
-            for (java.lang.reflect.Field f : root.getDeclaredFields()) {
-                if (isVec3(f.getType())) { fPosition = f; break; }
-            }
+            fPosition = positionFieldOf(fPlayer.getType());
             if (fPosition == null) { playerBroken = true; return; }
             fPosition.setAccessible(true);
             java.lang.reflect.Field[] xyz = vec3Fields(fPosition.getType());
@@ -705,15 +743,41 @@ public final class HudMods {
         }
     }
 
-    /** Walk the superclass chain; return the class declaring a Vec3-shaped field, or null. */
+    /** Entity.position out of a player class chain, made accessible so the
+     *  offline probe can run it against real obfuscated jars. Skips statics
+     *  (26.x keeps a DEFAULT_VEHICLE_ATTACHMENT Vec3 constant on the player
+     *  class) and prefers the name where the runtime is deobfuscated;
+     *  otherwise the first non-static Vec3 in Entity's declaration order,
+     *  which is position — deltaMovement follows it. */
+    static java.lang.reflect.Field positionFieldOf(Class<?> playerType) {
+        Class<?> root = entityRootOf(playerType);
+        if (root == null) return null;
+        String mapped = TrapGaintClientAgent.mf("net/minecraft/world/entity/Entity", "position");
+        java.lang.reflect.Field first = null;
+        for (java.lang.reflect.Field f : root.getDeclaredFields()) {
+            if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) || !isVec3(f.getType())) continue;
+            if (f.getName().equals("position") || f.getName().equals(mapped)) return f;
+            if (first == null) first = f;
+        }
+        return first;
+    }
+
+    /** Walk the superclass chain and return the HIGHEST class declaring a
+     *  Vec3-shaped instance field — Entity, which is where position lives.
+     *  Stopping at the first match instead lands on a subclass that keeps a
+     *  vector of its own (1.19.4's AbstractClientPlayer holds the previous
+     *  tick's delta movement) and the HUD then reads a velocity as coordinates.
+     *  Returns null when the chain has no such field. */
     private static Class<?> entityRootOf(Class<?> t) {
+        Class<?> top = null;
         int depth = 0;
         for (Class<?> c = t; c != null && c != Object.class && depth < 12; c = c.getSuperclass(), depth++) {
             for (java.lang.reflect.Field f : c.getDeclaredFields()) {
-                if (isVec3(f.getType())) return c;
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                if (isVec3(f.getType())) { top = c; break; }
             }
         }
-        return null;
+        return top;
     }
 
     private static boolean isVec3(Class<?> t) {

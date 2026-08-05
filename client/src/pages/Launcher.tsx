@@ -7330,75 +7330,25 @@ export default function Launcher() {
           </div>
 
           {/* Content - Centered */}
-          <div className="relative z-10 h-full flex flex-col items-center justify-center px-8">
+          <div className="relative z-10 h-full flex flex-col items-center justify-center px-8 mt-16">
             {/* Logo/Icon - hidden whenever the big install/launch word is on screen */}
-            {!(isLoaderBusy || isAutoLaunchingAfterInstall) && (
-              <motion.div
-                initial={{ opacity: 0, y: -15, scale: 0.95 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.6, ease: [0.25, 0.46, 0.45, 0.94] }}
-                className={`mb-4 ${activeLoader === "dragon" ? "relative" : ""}`}
-              >
-                {activeLoader === "dragon" ? (
-                  <>
-                    {/* Invisible spacer to maintain layout */}
-                    <div className="h-20 w-20" />
-                    {/* Absolute positioned large logo */}
-                    <img
-                      src={dragonLogo}
-                      alt="TrapGaint"
-                      className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-32 object-contain rounded-xl"
-                    />
-                  </>
-                ) : (
-                  <img
-                    src={activeLoader === "lapetus" ? dragonTitle : (LOADERS[activeLoader].logo || dragonTitle)}
-                    alt={activeLoader === "lapetus" ? "Resonance" : LOADERS[activeLoader].name}
-                    className="h-20 object-contain rounded-xl"
-                    style={activeLoader === 'misc' ? { filter: 'hue-rotate(130deg) saturate(1.5) brightness(1.3)' } : undefined}
-                  />
-                )}
-              </motion.div>
-            )}
-
-
-            {/* Banner Install/Launch Progress */}
-            {isLoaderBusy || isAutoLaunchingAfterInstall ? (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 0.1, duration: 0.35, ease: [0.25, 0.46, 0.45, 0.94] }}
-                className="absolute inset-0 flex items-center justify-center -translate-y-16 md:-translate-y-24 pointer-events-none"
-                style={{ zIndex: 20 }}
-              >
-                <div className="flex flex-col items-center leading-none text-center">
-                  <p
-                    className="text-[5rem] md:text-[6.5rem] text-zinc-100 font-semibold tracking-wide"
-                    style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: "0.04em" }}
-                  >
-                    {isAutoLaunchingAfterInstall || isLaunching ? "Launching" : `${Math.round(bannerLineProgress)}%`}
-                  </p>
-                </div>
-              </motion.div>
-            ) : null}
-
-            {/* Main Title */}
+            {/* Giant Loader Name / Progress Text */}
             <motion.div
               initial={{ opacity: 0, y: 15 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.15, duration: 0.6, ease: [0.25, 0.46, 0.45, 0.94] }}
-              className="text-center mb-4"
+              className="text-center mb-0 pointer-events-none"
             >
-              <h1 className="text-4xl md:text-5xl font-normal text-white tracking-wide" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
-                {isAutoLaunchingAfterInstall || isLoaderBusy ? null :
-                  isPlaying && (runningLoader === activeLoader || runningLoader === 'modpacks') ? "Game is Running" :
-                      <motion.span
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        transition={{ duration: 0.8, ease: "easeOut" }}
-                      >
-                        {getGreeting()}, {username}
-                      </motion.span>}
+              <h1 
+                className="text-[5rem] md:text-[7.5rem] leading-none text-zinc-100 font-bold tracking-wide" 
+                style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: "0.06em" }}
+              >
+                {isInstalling && isLoaderBusy 
+                  ? `${Math.round(bannerLineProgress)}%` 
+                  : (isAutoLaunchingAfterInstall || isLaunching || isPlaying)
+                    ? "LAUNCHING"
+                    : (activeLoader === 'lapetus' ? 'RESONANCE' : activeLoader === 'misc' ? 'MODPACK' : activeLoader.toUpperCase())
+                }
               </h1>
             </motion.div>
 
@@ -7422,7 +7372,6 @@ export default function Launcher() {
                 <div className="flex flex-col items-center gap-3">
                   <button
                     onClick={(event) => {
-                      triggerLaunchButtonFill(event);
                       if (activeLoader === "lapetus" || isVersionInstalled) {
                         void handleLaunch();
                       } else {
@@ -7430,33 +7379,13 @@ export default function Launcher() {
                       }
                     }}
                     disabled={isPlaying || isInstalling || isLaunching}
-                    className={`relative isolate overflow-hidden px-20 py-3 bg-transparent border border-zinc-600 rounded-full font-normal text-2xl transition-all tracking-wider ${isPlaying || isInstalling || isLaunching
+                    className={`px-20 py-3 bg-transparent border border-zinc-600 rounded-full font-normal text-2xl transition-all tracking-wider ${isPlaying || isInstalling || isLaunching
                       ? 'text-zinc-500 cursor-not-allowed'
                       : 'text-white hover:bg-white/5 hover:border-zinc-500'
                       }`}
                     style={{ fontFamily: "'Bebas Neue', sans-serif", letterSpacing: '0.2em' }}
                   >
-                    <span className="absolute inset-0 pointer-events-none overflow-hidden rounded-full z-0">
-                      {launchButtonFills.map((fill) => (
-                        <span
-                          key={fill.id}
-                          className="launch-button-fill-effect"
-                          style={{
-                            left: `${fill.x}px`,
-                            top: `${fill.y}px`,
-                            width: `${fill.size}px`,
-                            height: `${fill.size}px`,
-                          }}
-                        />
-                      ))}
-                    </span>
-                    <span className="relative z-10">
-                      <ShiningText 
-                        text={activeLoader === "lapetus" || isVersionInstalled ? "Launch" : "Install"} 
-                        className="text-2xl" 
-                        duration={2} 
-                      />
-                    </span>
+                    {activeLoader === "lapetus" || isVersionInstalled ? "Play" : "Install"}
                   </button>
                 </div>
               )}
@@ -7464,8 +7393,7 @@ export default function Launcher() {
           </div>
 
           {/* Footer */}
-          <div className="absolute bottom-4 left-0 right-0 flex items-center justify-between px-6 text-xs text-zinc-600">
-            <span></span>
+          <div className="absolute bottom-4 left-0 right-0 flex items-center justify-end px-6 text-xs text-zinc-600 z-50">
             <span style={{ fontFamily: "'Panchang', sans-serif" }}>v{formatVersionDisplay(selectedVersion || "")}</span>
           </div>
         </div>
@@ -8109,43 +8037,42 @@ export default function Launcher() {
               {/* Scrollable Version List */}
               <div className="flex-1 overflow-y-auto min-h-0 relative z-20">
                 {selectedCategory?.id === COUSTOM_CATEGORY_ID ? (
-                  <div className="pr-2">
-                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5 p-4 pb-[200px]">
+                  <div className="pr-2 pb-[200px]">
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 pt-px pl-px">
                       {customMiscSelections.map((item) => {
                         const runtimeVersionId = item.installedVersionId || createMiscRuntimeVersionId(item);
                         const isInstalled = miscInstalledVersions.includes(runtimeVersionId);
 
                         return (
-                        <div key={item.versionId} className="pt-5 pb-5">
-                          <VersionCard
-                            version={runtimeVersionId}
-                            displayName={item.minecraftVersion}
-                            loaderLabel={
-                              item.category === "modpacks"
-                                ? "MODPACK"
-                                : item.category === "shaders"
-                                  ? "SHADER"
-                                  : "RESOURCE PACK"
+                        <VersionCard
+                          key={item.versionId}
+                          version={runtimeVersionId}
+                          displayName={item.minecraftVersion}
+                          loaderLabel={
+                            item.category === "modpacks"
+                              ? "MODPACK"
+                              : item.category === "shaders"
+                                ? "SHADER"
+                                : "RESOURCE PACK"
+                          }
+                          installed={isInstalled}
+                          selected={selectedVersion === runtimeVersionId || selectedCoustomVersionId === item.versionId}
+                          hideVersionLabel={true}
+                          subtitle={item.name}
+                          contentAlignment="upper"
+                          subtitlePlacement="border-float"
+                          loaderLabelPlacement="border-float-top"
+                          onClick={() => {
+                            setSelectedCoustomVersionId(item.versionId);
+                            setSelectedVersion(runtimeVersionId);
+                            if (isInstalled) {
+                              setSelectedCategory(null);
+                              setActiveTab("home");
+                            } else {
+                              void handleInstall(runtimeVersionId);
                             }
-                            installed={isInstalled}
-                            selected={selectedVersion === runtimeVersionId || selectedCoustomVersionId === item.versionId}
-                            hideVersionLabel={true}
-                            subtitle={item.name}
-                            contentAlignment="upper"
-                            subtitlePlacement="border-float"
-                            loaderLabelPlacement="border-float-top"
-                            onClick={() => {
-                              setSelectedCoustomVersionId(item.versionId);
-                              setSelectedVersion(runtimeVersionId);
-                              if (isInstalled) {
-                                setSelectedCategory(null);
-                                setActiveTab("home");
-                              } else {
-                                void handleInstall(runtimeVersionId);
-                              }
-                            }}
-                          />
-                        </div>
+                          }}
+                        />
                         );
                       })}
                     </div>
@@ -8286,33 +8213,29 @@ export default function Launcher() {
                     })}
                   </div>
                 ) : (
-                  <div className="pr-2">
-                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5 p-4 pb-[200px]">
+                  <div className="pr-2 pb-[200px]">
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 pt-px pl-px">
                     {isComingSoonCategoryForLoader(activeLoader, selectedCategory.id, selectedCategory.versions.length) && (
-                      <div className="relative w-full p-1 rounded-xl overflow-hidden bg-black border border-white/10 shadow-[0_4px_12px_rgb(0_0_0_/_0.15)]">
-                        <div className="w-full p-4 rounded-lg relative bg-black border border-white/[0.08] text-white flex flex-col items-center justify-center gap-1">
-                          <div className="text-center relative z-10">
-                            <span className="text-3xl font-bold text-white/30 block" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
-                              26.1
-                            </span>
-                            <div className="text-xs text-amber-400/80 mt-2 font-semibold" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
-                              Coming Soon
-                            </div>
+                      <div className="relative w-full border border-white/[0.08] -mt-px -ml-px flex items-center justify-center p-6 min-h-[140px]">
+                        <div className="text-center relative z-10">
+                          <span className="text-4xl font-bold text-white/30 block" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
+                            26.1
+                          </span>
+                          <div className="text-xs text-amber-400/80 mt-2 font-semibold" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
+                            Coming Soon
                           </div>
                         </div>
                       </div>
                     )}
                     {/* Coming Soon card for 1.20.1 Dragon (only show for Dragon loader and 1.20 category) */}
                     {activeLoader === "dragon" && selectedCategory.id === "1.20" && (
-                      <div className="relative w-full p-1 rounded-xl overflow-hidden bg-black border border-white/10 shadow-[0_4px_12px_rgb(0_0_0_/_0.15)]">
-                        <div className="w-full p-4 rounded-lg relative bg-black border border-white/[0.08] text-white flex flex-col items-center justify-center gap-1">
-                          <div className="text-center relative z-10">
-                            <span className="text-3xl font-bold text-white/30 block" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
-                              1.20.1
-                            </span>
-                            <div className="text-xs text-amber-400/80 mt-2 font-semibold" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
-                              Coming Soon
-                            </div>
+                      <div className="relative w-full border border-white/[0.08] -mt-px -ml-px flex items-center justify-center p-6 min-h-[140px]">
+                        <div className="text-center relative z-10">
+                          <span className="text-4xl font-bold text-white/30 block" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
+                            1.20.1
+                          </span>
+                          <div className="text-xs text-amber-400/80 mt-2 font-semibold" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
+                            Coming Soon
                           </div>
                         </div>
                       </div>

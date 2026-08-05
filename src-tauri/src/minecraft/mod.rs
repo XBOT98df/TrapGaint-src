@@ -91,6 +91,65 @@ mod agent_wiring_tests {
     }
 }
 
+#[cfg(all(test, not(target_os = "windows")))]
+mod game_process_tests {
+    use super::{
+        game_process_is_running, prepare_game_launch, reap_game_process, register_game_process,
+        tracked_game_is_running,
+    };
+    use std::process::Command;
+
+    fn spawn_exiting_child() -> std::process::Child {
+        Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawning /bin/sh should work")
+    }
+
+    /// An exited child that nobody waited for is a zombie, and `kill -0` on a
+    /// zombie still succeeds. This is the bug behind "the launcher never comes
+    /// back": the window is hidden on launch and only re-shown once the game
+    /// looks gone, so a PID that never looks gone keeps it hidden forever.
+    #[test]
+    fn unreaped_child_still_answers_liveness_checks() {
+        let child = spawn_exiting_child();
+        let pid = child.id();
+        // Give the shell time to exit without reaping it.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            game_process_is_running(pid),
+            "an un-waited exited child should still be a zombie; \
+             if this ever fails the reaper below is no longer load-bearing"
+        );
+        drop(child); // still a zombie: dropping a Child does not wait.
+        assert!(game_process_is_running(pid));
+    }
+
+    #[test]
+    fn reaped_child_clears_the_tracked_pid() {
+        prepare_game_launch();
+        let child = spawn_exiting_child();
+        let pid = child.id();
+        register_game_process(pid).expect("no stop was requested");
+        reap_game_process(child);
+
+        // The reaper runs on its own thread, so poll rather than assume timing.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tracked_game_is_running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        assert!(
+            !tracked_game_is_running(),
+            "reap_game_process should have waited on {pid} and cleared it"
+        );
+        assert!(
+            !game_process_is_running(pid),
+            "the process should be gone from the table entirely, not a zombie"
+        );
+    }
+}
+
 static TEXTURES_SIGNING_KEY_CACHE: OnceLock<Mutex<Option<(RsaPrivateKey, String)>>> =
     OnceLock::new();
 static OFFLINE_CERT_CACHE: OnceLock<
@@ -206,6 +265,31 @@ pub fn register_game_process(pid: u32) -> Result<(), String> {
         return Err("Launch cancelled by user".to_string());
     }
     Ok(())
+}
+
+/// Owns the spawned process until it exits, then forgets its PID.
+///
+/// Dropping a `Child` does not wait on it, and an un-waited child that exits
+/// stays in the process table as a zombie: `kill -0` on its PID keeps
+/// succeeding, `tracked_game_is_running` keeps saying the game is up, and the
+/// launcher window that was hidden when the game started is never shown again.
+/// Waiting on a thread reaps the process and gives the exact moment the game
+/// ended, which is what clears the PID here.
+pub fn reap_game_process(mut child: std::process::Child) {
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let status = child.wait();
+        let _ = ACTIVE_GAME_PID.compare_exchange(
+            pid,
+            0,
+            AtomicOrdering::SeqCst,
+            AtomicOrdering::SeqCst,
+        );
+        match status {
+            Ok(status) => println!("[Launch] Game process {} exited: {}", pid, status),
+            Err(e) => println!("[Launch] Game process {} could not be waited for: {}", pid, e),
+        }
+    });
 }
 
 pub fn request_game_stop() -> bool {
@@ -6170,7 +6254,7 @@ impl MinecraftLauncher {
             && !is_forge_runtime
         {
             let base_mc_version = Self::extract_base_minecraft_version(&options.version_id);
-            self.prepare_optifine_for_client(&base_mc_version, &log_callback)
+            self.prepare_optifine_for_client(&base_mc_version, &actual_jar_path, &log_callback)
                 .await
         } else {
             None
@@ -9263,6 +9347,7 @@ impl MinecraftLauncher {
                 });
 
                 println!("Minecraft (LWJGL 3) launched via app bundle");
+                reap_game_process(child);
             } else {
                 // LWJGL 2: Launch directly with proper environment and capture output
                 log_callback("[INFO] Starting Minecraft (LWJGL 2)...".to_string());
@@ -9308,6 +9393,7 @@ impl MinecraftLauncher {
                 }
 
                 println!("Minecraft (LWJGL 2) launched directly with PID: {:?}", pid);
+                reap_game_process(child);
 
                 // Focus asynchronously so legacy LWJGL2 launches return immediately.
                 std::thread::spawn(|| {
@@ -9487,6 +9573,7 @@ impl MinecraftLauncher {
                 }
 
                 println!("Minecraft launched with PID: {:?}", pid);
+                reap_game_process(child);
             }
 
             #[cfg(not(target_os = "windows"))]
@@ -9593,6 +9680,7 @@ impl MinecraftLauncher {
                 }
 
                 println!("Minecraft launched with PID: {:?}", pid);
+                reap_game_process(child);
             }
         }
 

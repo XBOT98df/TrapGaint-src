@@ -5,6 +5,14 @@
 //! on the classpath and booting `net.minecraft.launchwrapper.Launch` with
 //! `--tweakClass optifine.OptiFineTweaker` instead of Minecraft's own main class.
 //! That is all this module prepares; the launch wiring lives in mod.rs.
+//!
+//! The downloaded jar cannot go on the classpath as-is, though: inside it the
+//! patched game classes are xdelta deltas under `patch/`, and the runtime
+//! transformer resolves them by the *dotted* class name launchwrapper hands it
+//! against *slash*-named zip entries. That only ever lines up for classes in the
+//! default package — the obfuscated ones — so any class Mojang leaves under a
+//! real package name is left vanilla while the obfuscated classes patched
+//! against it are replaced. See `ensure_optifine_patched_jar`.
 
 use super::downloader;
 use serde::Deserialize;
@@ -134,6 +142,28 @@ fn jar_contains_entry(path: &Path, entry: &str) -> bool {
     found
 }
 
+/// True when `path` is a readable zip with at least one entry under `prefix`.
+fn jar_has_entry_prefix(path: &Path, prefix: &str) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    (0..archive.len()).any(|index| {
+        archive
+            .by_index_raw(index)
+            .map(|entry| entry.name().starts_with(prefix))
+            .unwrap_or(false)
+    })
+}
+
+/// True when `jar` is a resolved OptiFine library rather than the installer:
+/// the tweaker is present and no `patch/` delta is left to apply.
+fn is_resolved_optifine_jar(jar: &Path) -> bool {
+    jar_contains_entry(jar, "optifine/OptiFineTweaker.class") && !jar_has_entry_prefix(jar, "patch/")
+}
+
 /// First `launchwrapper-of-*.jar` bundled inside an OptiFine installer, if any.
 /// Newer OptiFine builds ship their own fork; older ones expect Mojang's 1.12.
 fn bundled_launchwrapper_name(installer: &Path) -> Option<String> {
@@ -162,6 +192,7 @@ impl super::MinecraftLauncher {
     pub async fn prepare_optifine_for_client(
         &self,
         mc_version: &str,
+        game_jar: &Path,
         log_callback: &(impl Fn(String) + Sync),
     ) -> Option<OptiFineArtifacts> {
         if self.optifine_recently_unavailable(mc_version) {
@@ -187,7 +218,7 @@ impl super::MinecraftLauncher {
             }
         };
 
-        let optifine_jar = match self.download_optifine_jar(&release, log_callback).await {
+        let installer_jar = match self.download_optifine_jar(&release, log_callback).await {
             Ok(jar) => jar,
             Err(error) => {
                 log_callback(format!(
@@ -198,8 +229,14 @@ impl super::MinecraftLauncher {
             }
         };
 
+        // The installer's deltas have to be resolved before it can go on the
+        // classpath, or the game boots half-patched.
+        let optifine_jar = self
+            .ensure_optifine_patched_jar(&release, &installer_jar, mc_version, game_jar, log_callback)
+            .await;
+
         let launchwrapper_jar = match self
-            .ensure_optifine_launchwrapper(&release, &optifine_jar, log_callback)
+            .ensure_optifine_launchwrapper(&release, &installer_jar, log_callback)
             .await
         {
             Ok(jar) => jar,
@@ -334,6 +371,135 @@ impl super::MinecraftLauncher {
         Ok(jar)
     }
 
+    /// Resolve the installer's `patch/` deltas into a real OptiFine library jar,
+    /// which is what its own GUI installer writes and what the classpath needs.
+    ///
+    /// The runtime transformer inside OptiFine looks a patch up as
+    /// `patch/<name>.class.xdelta`, where `<name>` is the dotted class name
+    /// launchwrapper hands it, but the entries are slash-named. The two forms
+    /// only agree for classes in the default package, i.e. the obfuscated ones,
+    /// so on 1.16.5 the patched `Framebuffer` (obf `deg`) is applied while
+    /// `com.mojang.blaze3d.platform.GLX` — one of the few classes Mojang leaves
+    /// under its real name — is not, and the game dies during startup with
+    /// `NoSuchMethodError: GLX.isUsingFBOs()Z`. `optifine.Patcher` applies every
+    /// delta ahead of time, so nothing is left to resolve by name at runtime.
+    ///
+    /// Falls back to the installer jar on any failure: a half-patched OptiFine
+    /// still beats refusing to launch, and versions whose classes are all
+    /// obfuscated work either way.
+    async fn ensure_optifine_patched_jar(
+        &self,
+        release: &OptiFineRelease,
+        installer: &Path,
+        mc_version: &str,
+        game_jar: &Path,
+        log_callback: &(impl Fn(String) + Sync),
+    ) -> PathBuf {
+        // An installer that ships no deltas is already a resolved library jar.
+        if !jar_has_entry_prefix(installer, "patch/") {
+            return installer.to_path_buf();
+        }
+
+        let dir = self.optifine_dir().join(release.artifact_version());
+        let resolved = dir.join(format!("OptiFine-{}-mc.jar", release.artifact_version()));
+        if is_resolved_optifine_jar(&resolved) {
+            return resolved;
+        }
+
+        if !game_jar.exists() {
+            log_callback(format!(
+                "[OptiFine] Minecraft {} jar not found at {}; using the installer jar unresolved",
+                mc_version,
+                game_jar.display()
+            ));
+            return installer.to_path_buf();
+        }
+
+        let Some(java) = self.find_java_for_version(mc_version) else {
+            log_callback(
+                "[OptiFine] No Java found to resolve the installer; using it unresolved".to_string(),
+            );
+            return installer.to_path_buf();
+        };
+
+        // Write beside the destination and rename, so an interrupted run cannot
+        // leave a half-written jar that the check above would accept.
+        let staging = dir.join(format!("OptiFine-{}-mc.jar.part", release.artifact_version()));
+        std::fs::remove_file(&staging).ok();
+
+        log_callback(format!(
+            "[OptiFine] Resolving OptiFine {} against Minecraft {}...",
+            release.artifact_version(),
+            mc_version
+        ));
+
+        let mut command = std::process::Command::new(&java);
+        command
+            .arg("-cp")
+            .arg(installer)
+            .arg("optifine.Patcher")
+            .arg(game_jar)
+            .arg(installer)
+            .arg(&staging)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+
+        let outcome = command.output();
+        match outcome {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                let detail = String::from_utf8_lossy(&output.stderr);
+                let detail = detail.lines().last().unwrap_or("").trim();
+                log_callback(format!(
+                    "[OptiFine] Patcher failed ({}{}{}); using the installer jar unresolved",
+                    output.status,
+                    if detail.is_empty() { "" } else { ": " },
+                    detail
+                ));
+                std::fs::remove_file(&staging).ok();
+                return installer.to_path_buf();
+            }
+            Err(error) => {
+                log_callback(format!(
+                    "[OptiFine] Could not run the Patcher ({}); using the installer jar unresolved",
+                    error
+                ));
+                std::fs::remove_file(&staging).ok();
+                return installer.to_path_buf();
+            }
+        }
+
+        if !is_resolved_optifine_jar(&staging) {
+            log_callback(
+                "[OptiFine] Patcher produced no usable jar; using the installer jar unresolved"
+                    .to_string(),
+            );
+            std::fs::remove_file(&staging).ok();
+            return installer.to_path_buf();
+        }
+
+        if let Err(error) = std::fs::rename(&staging, &resolved) {
+            log_callback(format!(
+                "[OptiFine] Could not store the resolved jar ({}); using the installer jar unresolved",
+                error
+            ));
+            std::fs::remove_file(&staging).ok();
+            return installer.to_path_buf();
+        }
+
+        log_callback(format!(
+            "[OptiFine] Resolved OptiFine {} for Minecraft {}",
+            release.artifact_version(),
+            mc_version
+        ));
+        resolved
+    }
+
     /// launchwrapper jar to boot OptiFine's tweaker with. Prefers the fork
     /// bundled inside the installer, falling back to Mojang's 1.12 release.
     async fn ensure_optifine_launchwrapper(
@@ -450,5 +616,57 @@ mod tests {
     #[test]
     fn returns_none_when_no_entry_matches_the_version() {
         assert!(pick_release(vec![entry("1.20.1", "HD_U", "I5")], "1.20.4").is_none());
+    }
+
+    /// Writes a zip holding `entries` (names only, empty contents) and returns it.
+    fn jar_with(name: &str, entries: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("trapgaint-optifine-test-{}", name));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("OptiFine.jar");
+        let file = std::fs::File::create(&path).expect("create jar");
+        let mut writer = zip::ZipWriter::new(file);
+        for entry in entries {
+            writer
+                .start_file(*entry, zip::write::FileOptions::default())
+                .expect("start entry");
+        }
+        writer.finish().expect("finish jar");
+        path
+    }
+
+    #[test]
+    fn an_installer_jar_is_not_a_resolved_library() {
+        // What the download actually is: the tweaker plus deltas to apply.
+        let installer = jar_with(
+            "installer",
+            &[
+                "optifine/OptiFineTweaker.class",
+                "patch/deg.class.xdelta",
+                "patch/com/mojang/blaze3d/platform/GLX.class.xdelta",
+            ],
+        );
+        assert!(jar_has_entry_prefix(&installer, "patch/"));
+        assert!(!is_resolved_optifine_jar(&installer));
+    }
+
+    #[test]
+    fn a_patched_jar_with_no_deltas_left_is_resolved() {
+        let resolved = jar_with(
+            "resolved",
+            &[
+                "optifine/OptiFineTweaker.class",
+                "deg.class",
+                "com/mojang/blaze3d/platform/GLX.class",
+            ],
+        );
+        assert!(!jar_has_entry_prefix(&resolved, "patch/"));
+        assert!(is_resolved_optifine_jar(&resolved));
+    }
+
+    #[test]
+    fn a_jar_without_the_tweaker_is_never_accepted() {
+        // A truncated Patcher run: no deltas, but nothing to boot either.
+        let broken = jar_with("broken", &["deg.class"]);
+        assert!(!is_resolved_optifine_jar(&broken));
     }
 }

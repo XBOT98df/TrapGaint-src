@@ -343,6 +343,7 @@ impl super::MinecraftLauncher {
             .spawn()
             .map_err(|e| format!("Failed to launch Bedrock Edition: {}", e))?;
         super::register_game_process(child.id())?;
+        super::reap_game_process(child);
 
         println!("[Bedrock] Minecraft Bedrock Edition launched successfully");
         Ok(())

@@ -778,6 +778,39 @@ public class TintTest {
         check("stage file deleted", !new File(packs, "trapgaint-dark-theme.zip.tmp-1f").exists());
         check("other packs kept", new File(packs, "player-pack.zip").exists());
 
+        // The title logo draws inside the screen's bracket, so it parks the multiplier
+        // for that one blit and puts it back on both ways out. It reaches the same
+        // field the theme writes, through the same property the transformer publishes.
+        // Without this the logo comes out as dark as the chrome the theme is dimming.
+        System.setProperty("trapgaint.guitint", FakeGfx.class.getName());
+        agent("titleTintProbed").set(null, Boolean.FALSE);
+        agent("titleTintBroken").set(null, Boolean.FALSE);
+        agent("titleTintField").set(null, null);
+        HudMods.screenEnter(new FakeGfx());
+        check("the theme is on when the logo draws", FakeGfx.trapgaint$k == 104);
+        int parked = TrapGaintClientAgent.titleTintOff(new FakeGfx());
+        check("the logo parks the multiplier", parked == 104 && FakeGfx.trapgaint$k == 0);
+        TrapGaintClientAgent.titleTintOn(parked);
+        check("and puts it back after the blit", FakeGfx.trapgaint$k == 104);
+
+        // Nothing to park on a screen the theme is not dimming, and restoring that
+        // nothing must not dim one.
+        HudMods.screenExit(null);
+        int none = TrapGaintClientAgent.titleTintOff(new FakeGfx());
+        TrapGaintClientAgent.titleTintOn(none);
+        check("an undimmed screen is left alone", none == 0 && FakeGfx.trapgaint$k == 0);
+
+        // A build whose drawing layer never got the switch: the logo still draws, just
+        // without the bypass, and the probe is not retried every frame.
+        agent("titleTintProbed").set(null, Boolean.FALSE);
+        agent("titleTintBroken").set(null, Boolean.FALSE);
+        agent("titleTintField").set(null, null);
+        System.setProperty("trapgaint.guitint", "java.lang.String");
+        check("no switch costs the logo nothing",
+            TrapGaintClientAgent.titleTintOff(new FakeGfx()) == 0);
+        check("and is not probed again",
+            ((Boolean) agent("titleTintBroken").get(null)).booleanValue());
+
         // A drawing layer with no switch on it: withdraw the card instead of
         // offering a theme that cannot do anything.
         hud("tintProbed", Boolean.FALSE);
