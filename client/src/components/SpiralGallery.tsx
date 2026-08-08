@@ -460,11 +460,20 @@ export const SpiralGallery: React.FC<SpiralGalleryProps> = () => {
   };
 
   const customPageOverlay = isCustomPageOpen && (
-      <div className="absolute inset-0 z-[200] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="absolute inset-0 z-[200] bg-black/70 backdrop-blur-sm flex items-end justify-center">
+        <style>{`
+          @keyframes apple-slide-up-nametag {
+            from { opacity: 0; transform: translateY(100%); }
+            to { opacity: 1; transform: translateY(0); }
+          }
+        `}</style>
         {/* The Dialog Box */}
         <div 
-          className="w-full max-w-2xl bg-black border border-white/10 shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200"
-          style={{ fontFamily: "'ClashDisplay', sans-serif" }}
+          className="w-full max-w-[800px] bg-black border border-white/10 border-b-0 shadow-2xl flex flex-col overflow-hidden rounded-t-[24px] rounded-b-none"
+          style={{ 
+            fontFamily: "'ClashDisplay', sans-serif",
+            animation: "apple-slide-up-nametag 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) forwards"
+          }}
         >
           {/* Input Cell */}
           <div className="relative border-b border-white/10 flex bg-transparent">

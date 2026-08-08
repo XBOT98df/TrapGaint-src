@@ -67,6 +67,15 @@ interface AuthAccount {
   skin_username?: string;
 }
 
+export interface PremiumNameCheck {
+  username: string;
+  /** true = taken by a paid account, false = free, null = could not check */
+  premium: boolean | null;
+  premium_name?: string | null;
+  premium_uuid?: string | null;
+  error?: string | null;
+}
+
 interface XboxFriend {
   gamertag: string;
   xuid: string;
@@ -1326,6 +1335,23 @@ export const launcherApi = {
     } catch (e) {
       console.error('Create offline account failed:', e);
       throw e;
+    }
+  },
+
+  /**
+   * Ask Mojang whether a username belongs to a paid account. Offline logins with
+   * a premium name are refused by any server that verifies accounts, so the UI
+   * warns before such an account is created. `premium: null` means the check
+   * could not run (no network, rate limited) - never block the player on that.
+   */
+  async checkPremiumUsername(username: string): Promise<PremiumNameCheck> {
+    try {
+      // @ts-ignore
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke('check_premium_username', { username });
+    } catch (e) {
+      console.warn('Premium username check failed:', e);
+      return { username, premium: null, premium_name: null, premium_uuid: null, error: String(e) };
     }
   },
 

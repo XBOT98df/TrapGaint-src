@@ -143,6 +143,146 @@ jobs:
       - name: Install npm dependencies
         run: npm install
 
+      # --- Windows code signing -------------------------------------------
+      # SmartScreen's "Windows protected your PC" prompt is a publisher
+      # reputation check, not a bundler setting. It clears when the installer
+      # and the exe inside it are signed by an identity-validated certificate
+      # (OV/EV, key held in an HSM) and reputation accrues to that publisher
+      # over subsequent downloads. Signing therefore happens *inside* the
+      # bundler - Tauri calls signCommand for the app binary and again for the
+      # installer - rather than as a post-step over the finished .msi.
+      #
+      # Both providers below are driven through jsign, the same tool the
+      # Modrinth app signs with. Whichever set of secrets is present wins:
+      #
+      #   Azure Artifact Signing, formerly Trusted Signing (~$10/month; needs a
+      #   *paid* subscription - free, trial and sponsored ones such as Azure for
+      #   Students are rejected - and individual identity validation is offered
+      #   only in the US and Canada):
+      #     AZURE_TRUSTED_SIGNING_ENDPOINT   e.g. weu.codesigning.azure.net
+      #     AZURE_TRUSTED_SIGNING_ACCOUNT    signing account name
+      #     AZURE_TRUSTED_SIGNING_PROFILE    certificate profile name
+      #     AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID
+      #       service principal holding the "Certificate Profile Signer" role
+      #       on that account
+      #
+      #   DigiCert ONE / KeyLocker (what Modrinth uses, ~$500+/year):
+      #     DIGICERT_ONE_SIGNER_API_KEY
+      #     DIGICERT_ONE_SIGNER_CLIENT_CERTIFICATE_BASE64
+      #     DIGICERT_ONE_SIGNER_CLIENT_CERTIFICATE_PASSWORD
+      #     DIGICERT_ONE_SIGNER_ALIAS        optional, only if the keystore
+      #                                      holds more than one certificate
+      #
+      # With neither set the build still succeeds and ships unsigned, exactly
+      # as it does today, with a warning in the log. A self-signed certificate
+      # cannot substitute: it chains to no trusted root, so Windows reports an
+      # unknown publisher anyway - which is what the removed cert steps hit.
+      - name: Pick the Windows signing provider
+        id: signing
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        env:
+          DIGICERT_KEY: ${{ secrets.DIGICERT_ONE_SIGNER_API_KEY }}
+          AZURE_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DIGICERT_KEY:-}" ]; then
+            provider=digicert
+          elif [ -n "${AZURE_ID:-}" ]; then
+            provider=trustedsigning
+          else
+            provider=none
+            echo "::warning title=Unsigned Windows build::No Windows signing" \
+              "secrets are configured, so the installer is unsigned and" \
+              "SmartScreen will warn on download."
+          fi
+          echo "provider=$provider" >> "$GITHUB_OUTPUT"
+          if [ "$provider" != none ]; then
+            echo "config_arg=--config src-tauri/tauri.windows-sign.conf.json" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Windows signing provider: $provider"
+
+      # jsign is a Java tool; the JDK is only needed on the signing path.
+      - name: Set up Java for jsign
+        if: matrix.platform == 'windows-latest' && steps.signing.outputs.provider != 'none'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install jsign
+        if: matrix.platform == 'windows-latest' && steps.signing.outputs.provider != 'none'
+        shell: pwsh
+        run: |
+          choco install jsign --ignore-dependencies --no-progress -y
+          jsign --version
+
+      # Credentials go into the environment, never into the config file: jsign
+      # reads them back through its env: prefix, so the merge config written to
+      # disk holds nothing but flag names.
+      - name: Prepare the signing credentials
+        if: matrix.platform == 'windows-latest' && steps.signing.outputs.provider != 'none'
+        shell: bash
+        env:
+          PROVIDER: ${{ steps.signing.outputs.provider }}
+          DIGICERT_API_KEY: ${{ secrets.DIGICERT_ONE_SIGNER_API_KEY }}
+          DIGICERT_CERT_B64: ${{ secrets.DIGICERT_ONE_SIGNER_CLIENT_CERTIFICATE_BASE64 }}
+          DIGICERT_CERT_PASSWORD: ${{ secrets.DIGICERT_ONE_SIGNER_CLIENT_CERTIFICATE_PASSWORD }}
+          DIGICERT_ALIAS: ${{ secrets.DIGICERT_ONE_SIGNER_ALIAS }}
+          AZURE_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ "$PROVIDER" = digicert ]; then
+            # The client certificate only authenticates to KeyLocker; the
+            # signing key itself never leaves DigiCert's HSM.
+            cert="$(cygpath -u "$RUNNER_TEMP")/signer-client-cert.p12"
+            printf '%s' "$DIGICERT_CERT_B64" | base64 -d > "$cert"
+            creds="$DIGICERT_API_KEY|$(cygpath -w "$cert")|$DIGICERT_CERT_PASSWORD"
+            echo "::add-mask::$creds"
+            echo "DIGICERT_ONE_SIGNER_CREDENTIALS=$creds" >> "$GITHUB_ENV"
+            set -- sign --verbose --storetype DIGICERTONE \
+              --keystore https://clientauth.one.digicert.com \
+              --storepass env:DIGICERT_ONE_SIGNER_CREDENTIALS \
+              --tsaurl "http://timestamp.digicert.com,http://timestamp.sectigo.com"
+            if [ -n "${DIGICERT_ALIAS:-}" ]; then
+              set -- "$@" --alias "$DIGICERT_ALIAS"
+            fi
+            set -- "$@" '%1'
+          else
+            for v in AZURE_ENDPOINT AZURE_ACCOUNT AZURE_PROFILE \
+                     AZURE_CLIENT_SECRET AZURE_TENANT_ID; do
+              if [ -z "${!v:-}" ]; then
+                echo "::error::AZURE_CLIENT_ID is set but $v is missing."
+                exit 1
+              fi
+            done
+            az login --service-principal --username "$AZURE_CLIENT_ID" \
+              --password "$AZURE_CLIENT_SECRET" --tenant "$AZURE_TENANT_ID" > /dev/null
+            token="$(az account get-access-token \
+              --resource https://codesigning.azure.net --query accessToken -o tsv)"
+            echo "::add-mask::$token"
+            echo "AZURE_CODE_SIGNING_TOKEN=$token" >> "$GITHUB_ENV"
+            # Trusted Signing timestamps every signature itself (its leaf certs
+            # live 3 days), so no --tsaurl here.
+            set -- sign --verbose --storetype TRUSTEDSIGNING \
+              --keystore "$AZURE_ENDPOINT" \
+              --storepass env:AZURE_CODE_SIGNING_TOKEN \
+              --alias "$AZURE_ACCOUNT/$AZURE_PROFILE" '%1'
+          fi
+
+          # Values here are plain flags and identifiers - no quotes to escape.
+          args=""
+          for a in "$@"; do args="$args${args:+, }\"$a\""; done
+          printf '{"bundle":{"windows":{"signCommand":{"cmd":"jsign","args":[%s]}}}}\n' \
+            "$args" > src-tauri/tauri.windows-sign.conf.json
+          echo "Wrote src-tauri/tauri.windows-sign.conf.json ($PROVIDER)"
+
       # Build only. tauri-action can only upload to a release in the repo it
       # runs from, so the bundles are pushed to the public repo by hand below.
       - name: Build Tauri app
@@ -152,8 +292,39 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           CI: true
         with:
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} ${{ steps.signing.outputs.config_arg }}
           includeUpdaterJson: false
+
+      # A signCommand that silently no-ops would ship an installer SmartScreen
+      # flags while the log claims success, so gate the release on the actual
+      # signature rather than on jsign's exit code.
+      - name: Verify the Windows signatures
+        if: matrix.platform == 'windows-latest' && steps.signing.outputs.provider != 'none'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = "src-tauri/target/${{ matrix.target }}/release"
+          $files = @()
+          $files += Get-ChildItem -Path "$root/bundle" -Recurse -File -Filter *.msi
+          $files += Get-ChildItem -Path "$root/bundle" -Recurse -File -Filter *-setup.exe
+          if (Test-Path "$root/TrapGaint.exe") { $files += Get-Item "$root/TrapGaint.exe" }
+          if ($files.Count -eq 0) { throw "No Windows artifacts found under $root" }
+          $bad = @()
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            $who = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<unsigned>' }
+            $stamp = if ($sig.TimeStamperCertificate) { 'timestamped' } else { 'NOT timestamped' }
+            Write-Host "$($f.Name): $($sig.Status) / $stamp / $who"
+            if ($sig.Status -ne 'Valid') { $bad += $f.Name }
+          }
+          if ($bad.Count) { throw "Unsigned or untrusted: $($bad -join ', ')" }
+
+      - name: Clean up signing material
+        if: always() && matrix.platform == 'windows-latest'
+        shell: bash
+        run: |
+          rm -f "$(cygpath -u "$RUNNER_TEMP")/signer-client-cert.p12"
+          rm -f src-tauri/tauri.windows-sign.conf.json
 
       - name: Remove quarantine from macOS app
         if: matrix.platform == 'macos-latest'

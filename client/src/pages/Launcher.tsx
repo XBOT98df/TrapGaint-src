@@ -24,10 +24,12 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Drawer, DrawerContent } from "@/components/ui/drawer";
 import { Badge } from "@/components/ui/badge";
 import DynamicIsland, { speak } from "@/components/DynamicIslandSimple";
 import { useDynamicIsland } from "@/hooks/useDynamicIsland";
@@ -1827,6 +1829,8 @@ export default function Launcher() {
   const [isLoadingMiscModpacks, setIsLoadingMiscModpacks] = useState(false);
   const [isMiscModpackPageTransitioning, setIsMiscModpackPageTransitioning] = useState(false);
   const [miscModpackPage, setMiscModpackPage] = useState(1);
+  const [isMiscDrawerOpen, setIsMiscDrawerOpen] = useState(false);
+  const [miscModpackVersionFilter, setMiscModpackVersionFilter] = useState<string | null>(null);
   const [miscModpackTotalHits, setMiscModpackTotalHits] = useState(0);
   const [openMiscVersionMenuKey, setOpenMiscVersionMenuKey] = useState<string | null>(null);
   const [pendingMiscInstallVersionId, setPendingMiscInstallVersionId] = useState<string | null>(null);
@@ -2044,6 +2048,11 @@ export default function Launcher() {
   }, [isInstalling, isLaunching, installBannerPercent, launchProgress]);
 
   const handleLoaderSelect = useCallback((loader: LoaderType) => {
+    if (loader === "client" || loader === "lapetus" || loader === "bedrock") return;
+    if (loader === "misc" || loader === "modpacks") {
+      setIsMiscDrawerOpen(true);
+      return;
+    }
     setActiveLoader(loader);
     setSelectedCategory(null);
 
@@ -5955,7 +5964,7 @@ export default function Launcher() {
     }, 0);
   }, [coustomCategory, customMiscSelections]);
 
-  const loadMiscModpacks = useCallback(async (query: string = "", page: number = 1) => {
+  const loadMiscModpacks = useCallback(async (query: string = "", page: number = 1, versionFilter: string | null = null) => {
     const requestId = ++miscModpackRequestIdRef.current;
     const trimmedQuery = query.trim();
 
@@ -5963,9 +5972,9 @@ export default function Launcher() {
       const context = resolveVersionContext();
       const preferredBaseVersion = context.gameVersion || "";
       const detectedBaseVersion = preferredBaseVersion ? autoDetectVersionInfo(preferredBaseVersion).gameVersion : "";
-      let baseVersion = /^\d+\.\d+/.test(detectedBaseVersion)
+      let baseVersion = versionFilter || (/^\d+\.\d+/.test(detectedBaseVersion)
         ? detectedBaseVersion
-        : preferredBaseVersion;
+        : preferredBaseVersion);
       let loader = context.loader || "";
       
       const modrinthLoader = mapLoaderToModrinth(loader) || loader;
@@ -6309,14 +6318,14 @@ export default function Launcher() {
   }, []);
 
   useEffect(() => {
-    if (activeTab !== "friends") return;
+    if (!isMiscDrawerOpen) return;
 
     const timeout = window.setTimeout(() => {
-      loadMiscModpacks(miscModpackSearchQuery, miscModpackPage);
+      loadMiscModpacks(miscModpackSearchQuery, miscModpackPage, miscModpackVersionFilter);
     }, miscModpackSearchQuery.trim() ? 280 : 0);
 
     return () => window.clearTimeout(timeout);
-  }, [activeTab, miscModpackSearchQuery, miscModpackPage, loadMiscModpacks]);
+  }, [isMiscDrawerOpen, miscModpackSearchQuery, miscModpackPage, loadMiscModpacks, miscModpackVersionFilter]);
 
   const handleMiscDownload = useCallback((item: MiscLibraryItem) => {
     if (getMarketplaceSource(item.source) === "curseforge") {
@@ -7526,7 +7535,7 @@ export default function Launcher() {
                   {!showInstallMods && (
                     <button
                       onClick={() => {
-                        setActiveTab("friends");
+                        setIsMiscDrawerOpen(true);
                       }}
                       className="h-9 px-6 bg-zinc-900 hover:bg-zinc-800 text-white rounded-full text-sm font-medium transition-colors"
                     >
@@ -9669,48 +9678,65 @@ export default function Launcher() {
   };
 
   // Partnerships Tab - Now showing Version-Specific Modpacks
-  const renderFriends = () => {
+    const renderFriends = () => {
     return (
-      <div className="h-full flex relative overflow-hidden">
-        {/* Background Image */}
-        <div
-          className="absolute inset-0 opacity-[0.85] pointer-events-none"
-          style={{
-            backgroundImage: 'url(/bg-chat-4k.png)',
-            backgroundRepeat: 'no-repeat',
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            filter: 'hue-rotate(180deg) saturate(1.3)'
-          }}
-        />
-        
-        {/* Fade gradient at top */}
-        <div 
-          className="absolute top-0 left-0 right-0 h-24 pointer-events-none z-10"
-          style={{
-            background: 'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) 15%, rgba(0,0,0,0.85) 30%, rgba(0,0,0,0.7) 45%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0.25) 75%, rgba(0,0,0,0.1) 85%, transparent 100%)'
-          }}
-        />
-        
-        <div className="flex-1 relative z-20 overflow-hidden">
-        <div
-          className="max-w-7xl mx-auto h-full px-8 pt-5 pb-4 flex flex-col gap-4"
-          onWheelCapture={handleMiscModpackWheel}
-        >
-          {/* Banner Hero */}
-          <div className="relative rounded-[28px] overflow-hidden bg-gradient-to-br from-zinc-900 to-black" style={{ height: '132px' }}>
-            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent" />
-            <div className="absolute inset-0 flex items-end justify-between px-7 pb-5 pt-5">
+      <div className="flex h-full w-full bg-black/40 backdrop-blur-3xl">
+        {/* Left Sidebar - macOS Widgets Style */}
+        <div className="w-[240px] bg-black/20 border-r border-white/5 flex flex-col z-20 shrink-0 shadow-2xl relative">
+
+          {/* Sidebar Header */}
+          <div className="p-5 border-b border-white/5 relative z-10">
+            <h2 className="text-xl font-bold text-white tracking-wide" style={{ fontFamily: 'Orborn, sans-serif' }}>MODPACKS</h2>
+          </div>
+          
+          {/* Categories / Versions List */}
+          <div className="flex-1 overflow-y-auto p-3 space-y-1 scrollbar-hide relative z-10">
+            <button
+              onClick={() => { setMiscModpackVersionFilter(null); setMiscModpackPage(1); }}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all text-sm font-medium ${
+                miscModpackVersionFilter === null 
+                  ? 'bg-emerald-500/15 text-emerald-400' 
+                  : 'text-white/60 hover:bg-white/5 hover:text-white'
+              }`}
+            >
+              <Package className="w-4 h-4" />
+              All Versions
+            </button>
+            
+            <div className="mt-6 mb-2 px-3 text-[10px] font-bold text-white/40 uppercase tracking-widest">
+              Minecraft Versions
+            </div>
+            
+            {categories.map((category) => (
+              <button
+                key={category.id}
+                onClick={() => { setMiscModpackVersionFilter(category.id); setMiscModpackPage(1); }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all text-sm font-medium ${
+                  miscModpackVersionFilter === category.id 
+                    ? 'bg-emerald-500/15 text-emerald-400' 
+                    : 'text-white/60 hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                {category.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Right Content Area */}
+        <div className="flex-1 relative overflow-hidden flex flex-col">
+          <div className="flex-1 relative z-20 overflow-y-auto scrollbar-hide px-8 py-8" onWheelCapture={handleMiscModpackWheel}>
+            
+            <div className="mb-8 pl-1 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
-                <h2 className="text-[2.25rem] leading-none text-white tracking-wide drop-shadow-lg" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
-                  MODPACKS
-                </h2>
-                <p className="text-white/60 mt-1 text-[10px] uppercase tracking-[0.16em]">
-                  Version Specific Modpacks
+                <h3 className="text-2xl font-bold text-white tracking-wide">
+                  {miscModpackVersionFilter ? `Minecraft ${miscModpackVersionFilter} Modpacks` : 'All Modpacks'}
+                </h3>
+                <p className="text-white/50 text-sm mt-1">
+                  {miscModpackTotalHits > 0 ? `${miscModpackTotalHits} modpacks available` : 'Browse ready-to-play modpacks'}
                 </p>
               </div>
-              
-              <div className="relative w-56">
+              <div className="relative w-full md:w-64">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-white/45" />
                 <input
                   type="text"
@@ -9720,246 +9746,166 @@ export default function Launcher() {
                     setMiscModpackSearchQuery(event.target.value);
                     setMiscModpackPage(1);
                   }}
-                  className="w-full h-9 pl-10 pr-4 bg-black/40 backdrop-blur-md hover:bg-black/60 text-white rounded-full text-sm placeholder:text-white/35 border border-white/15 focus:border-white/30 focus:outline-none transition-colors"
+                  className="w-full h-9 pl-9 pr-4 bg-[#1c1c1e]/40 backdrop-blur-md hover:bg-[#1c1c1e]/60 text-white rounded-lg text-sm placeholder:text-white/35 border border-white/10 focus:border-white/25 focus:outline-none transition-colors"
                 />
               </div>
             </div>
-          </div>
 
-          <div className="flex flex-col gap-4">
-            <div className="relative">
-              <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 transition-opacity duration-200 ${
-                showMiscModpackPageSkeleton ? 'opacity-35' : 'opacity-100'
-              }`}>
-                {isLoadingMiscModpacks ? (
-                  Array.from({ length: 3 }).map((_, index) => {
-                    const theme = MISC_MODPACK_CARD_THEMES[index % MISC_MODPACK_CARD_THEMES.length];
-                    const topBackground = theme.variant === "first"
-                      ? `radial-gradient(120% 120% at 50% -8%, ${theme.primary} 0%, ${theme.secondary} 32%, rgba(4,4,10,0.98) 82%)`
-                      : `linear-gradient(180deg, ${theme.primary} 0%, ${theme.secondary} 58%, rgba(4,4,10,0.98) 100%)`;
-
-                    return (
-                      <div
-                        key={`misc-modpack-skeleton-${index}`}
-                        className="relative min-h-[220px] overflow-hidden rounded-[28px] border animate-pulse"
-                        style={{
-                          background: 'linear-gradient(180deg, rgba(7,7,13,0.98) 0%, rgba(3,3,6,1) 100%)',
-                          borderColor: theme.edge,
-                          boxShadow: `0 28px 80px -48px ${theme.glow}`,
-                        }}
-                      >
-                        <div className="absolute inset-x-0 top-0 h-[76px]" style={{ background: topBackground }} />
-                        <div className="relative z-10 flex h-full flex-col px-5 pb-5 pt-[84px]">
-                          <div className="h-3.5 w-28 rounded-full bg-white/10" />
-                          <div className="mt-2.5 h-7 w-3/4 rounded-2xl bg-white/10" />
-                          <div className="mt-3 h-3.5 w-full rounded-full bg-white/10" />
-                          <div className="mt-2 h-4 w-5/6 rounded-full bg-white/10" />
-                          <div className="mt-auto flex items-end justify-between gap-4">
-                            <div className="h-3.5 w-24 rounded-full bg-white/10" />
-                            <div className="h-8 w-24 rounded-full bg-white/15" />
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
-                ) : miscModpacks.length > 0 ? (
-                  miscModpacks.map((item, index) => {
-                const theme = MISC_MODPACK_CARD_THEMES[index % MISC_MODPACK_CARD_THEMES.length];
-                const itemVersionId = createCoustomVersionId(item);
-                const isCurseForge = getMarketplaceSource(item.source) === "curseforge";
-                const versionOptions = item.availableVersions && item.availableVersions.length > 0
-                  ? item.availableVersions
-                  : [{ minecraftVersion: item.minecraftVersion, modrinthVersionId: item.modrinthVersionId, detectedLoader: item.detectedLoader }];
-                const existingSelection = customMiscSelections.find((entry) => entry.versionId === itemVersionId);
-                const selectionVersionId = existingSelection
-                  ? getMiscSelectionVersionId(existingSelection)
-                  : createMiscRuntimeVersionId(item);
-                const isInstalled = existingSelection
-                  ? miscInstalledVersions.includes(selectionVersionId)
-                  : false;
-                const topBackground = theme.variant === "first"
-                  ? `radial-gradient(120% 120% at 50% -8%, ${theme.primary} 0%, ${theme.secondary} 32%, rgba(4,4,10,0.98) 82%)`
-                  : `linear-gradient(180deg, ${theme.primary} 0%, ${theme.secondary} 58%, rgba(4,4,10,0.98) 100%)`;
-                const cardImage = item.image || "";
-
-                    return (
-                      <div
-                        key={itemVersionId}
-                        className="relative min-h-[220px] overflow-hidden rounded-[28px] border backdrop-blur-xl group hover:border-white/20 transition-all duration-300"
-                        style={{
-                          background: 'linear-gradient(180deg, rgba(7,7,13,0.98) 0%, rgba(3,3,6,1) 100%)',
-                          borderColor: theme.edge,
-                          boxShadow: `0 28px 80px -48px ${theme.glow}`,
-                        }}
-                      >
-                    {cardImage && (
-                      <img
-                        src={cardImage}
-                        alt={item.name}
-                        loading="lazy"
-                        decoding="async"
-                        className="absolute inset-x-0 top-0 h-[96px] w-full object-cover opacity-75 transition-transform duration-500 group-hover:scale-[1.03]"
-                      />
-                    )}
-                    <div className="absolute inset-x-0 top-0 h-[110px] bg-gradient-to-b from-black/5 via-black/45 to-[rgba(3,3,6,0.98)]" />
-                    <div className="absolute inset-x-0 bottom-0 top-[92px] bg-[linear-gradient(180deg,rgba(7,7,13,0.92)_0%,rgba(3,3,6,1)_100%)]" />
-                    <div className="absolute inset-x-0 top-0 h-[76px] bg-gradient-to-b from-black/18 via-black/8 to-transparent" />
-
-                    <div className="relative z-10 flex h-full flex-col px-5 pb-5 pt-[84px]">
-                      <div className="flex items-start justify-between gap-4">
-                        <p className="text-[10px] uppercase tracking-[0.22em] text-white/28">
-                          {item.sourceLabel}
-                        </p>
-                        <DropdownMenu
-                          open={openMiscVersionMenuKey === itemVersionId}
-                          onOpenChange={(open) => {
-                            setOpenMiscVersionMenuKey(open ? itemVersionId : null);
-                          }}
-                        >
-                          <DropdownMenuTrigger asChild>
-                            <button
-                              type="button"
-                              className={`inline-flex items-center gap-1.5 rounded-full bg-white/8 px-2.5 py-1 text-[11px] text-white/72 transition-colors ${
-                                versionOptions.length > 1 ? 'hover:bg-white/12' : 'cursor-default'
-                              }`}
-                              disabled={versionOptions.length <= 1}
-                            >
-                              <span>{item.minecraftVersion}</span>
-                              {versionOptions.length > 1 && (
-                                <ChevronDown className="h-3.5 w-3.5 text-white/48" />
-                              )}
-                            </button>
-                          </DropdownMenuTrigger>
-                          {versionOptions.length > 1 && (
-                            <DropdownMenuContent
-                              align="end"
-                              sideOffset={8}
-                              className="max-h-[214px] w-40 overflow-y-auto rounded-2xl border border-white/10 bg-zinc-950/98 p-1 text-white backdrop-blur-xl"
-                            >
-                              <DropdownMenuLabel className="px-3 py-1.5 text-[10px] uppercase tracking-[0.22em] text-white/38">
-                                Select Version
-                              </DropdownMenuLabel>
-                              <DropdownMenuSeparator className="bg-white/8" />
-                              {versionOptions.map((versionOption) => {
-                                const isSelectedVersion = versionOption.minecraftVersion === item.minecraftVersion;
-
-                                return (
-                                  <DropdownMenuItem
-                                    key={`${item.id}-${versionOption.minecraftVersion}`}
-                                    onSelect={() => handleMiscVersionSelect(`${item.source || "modrinth"}:${item.id}`, versionOption)}
-                                    className="flex cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-[12px] text-white/82 focus:bg-white/10 focus:text-white"
-                                  >
-                                    <span>{versionOption.minecraftVersion}</span>
-                                    {isSelectedVersion && <Check className="h-3.5 w-3.5 text-white/70" />}
-                                  </DropdownMenuItem>
-                                );
-                              })}
-                            </DropdownMenuContent>
-                          )}
-                        </DropdownMenu>
-                      </div>
-
-                      <h3
-                        className="mt-2 text-[1.8rem] leading-[0.92] text-white drop-shadow-lg"
-                        style={{ fontFamily: "'Bebas Neue', sans-serif" }}
-                      >
-                        {item.name}
-                      </h3>
-
-                      <p className="mt-2.5 min-h-[42px] max-w-[28ch] text-[11px] leading-[18px] text-white/58 line-clamp-3">
-                        {item.description}
-                      </p>
-
-                      <div className="mt-auto flex items-end justify-between gap-3 pt-2.5">
-                        <div className="text-[11px] uppercase tracking-[0.18em] text-white/28">
-                          {isCurseForge ? 'Browser Link' : 'Profile Ready'}
-                        </div>
-                        <button
-                          onClick={() => handleMiscDownload(item)}
-                          disabled={!isCurseForge && isInstalled}
-                          className={`h-8 min-w-[108px] rounded-full px-4 text-[12px] font-medium transition-all duration-300 ${
-                            !isCurseForge && isInstalled
-                              ? 'bg-emerald-500/20 text-emerald-300 cursor-default'
-                              : 'bg-white text-black hover:bg-zinc-100 hover:scale-105 active:scale-95'
-                          }`}
-                        >
-                          {isCurseForge ? 'Open Page' : isInstalled ? 'Installed' : 'Download'}
-                        </button>
-                      </div>
+            <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 gap-5 transition-opacity duration-200 ${
+              showMiscModpackPageSkeleton ? 'opacity-35' : 'opacity-100'
+            }`}>
+              {isLoadingMiscModpacks ? (
+                Array.from({ length: 6 }).map((_, index) => (
+                  <div key={`skeleton-${index}`} className="relative h-48 rounded-xl overflow-hidden bg-zinc-950/50 border border-zinc-800/50 backdrop-blur-sm">
+                    <div className="absolute inset-0 bg-gradient-to-b from-white/5 to-transparent animate-pulse" />
+                    <div className="absolute left-4 top-4 z-20 h-10 w-10 overflow-hidden rounded-2xl bg-white/10 animate-pulse" />
+                    <div className="relative z-10 flex h-full flex-col justify-end p-6">
+                      <div className="h-3 w-32 bg-white/10 rounded animate-pulse" />
+                      <div className="mt-2 h-7 w-48 bg-white/15 rounded animate-pulse" />
+                      <div className="mt-2 h-4 w-full bg-white/5 rounded animate-pulse" />
+                      <div className="mt-1 h-4 w-3/4 bg-white/5 rounded animate-pulse" />
                     </div>
                   </div>
-                    );
-                  })
-                ) : (
-                  <div className="md:col-span-2 lg:col-span-3 rounded-[28px] border border-white/10 bg-black/40 px-8 py-12 text-center">
-                    <Package className="mx-auto h-10 w-10 text-white/20" />
-                    <h3 className="mt-4 text-[1.7rem] text-white" style={{ fontFamily: "'Bebas Neue', sans-serif" }}>
-                      No modpacks found
-                    </h3>
-                    <p className="mt-2 text-[13px] text-white/45">
-                      {miscModpackSearchQuery.trim()
-                        ? 'No Modrinth or CurseForge modpacks matched that search.'
-                        : 'Modrinth and CurseForge did not return any modpacks right now.'}
-                    </p>
-                  </div>
-                )}
-              </div>
+                ))
+              ) : miscModpacks.length > 0 ? (
+                miscModpacks.map((item, index) => {
+                  const modpack = item.modrinthData;
+                  if (!modpack) return null;
+                  
+                  const isInstalled = !!lapetusVersions.find(v => v.id === `${modpack.name.replace(/\s+/g, '-').toLowerCase()}-${modpack.mc_version}`);
+                  const modpackBackdrop = modpack.gallery?.[0] || modpack.icon;
+                  
+                  return (
+                    <motion.div
+                      key={modpack.id || item.id}
+                      onClick={async () => {
+                        if (isInstalling) return;
+                        
+                        try {
+                          setIsInstalling(true);
+                          setRunningLoader(null);
+                          setInstallProgress(10);
+                          setInstallStatus(`Preparing to install ${modpack.name}...`);
+                          setGameLogs([`[INFO] Starting installation for ${modpack.name} (Minecraft ${modpack.mc_version || 'Latest'})`]);
 
-              {showMiscModpackPageSkeleton && (
-                <div className="pointer-events-none absolute inset-0 z-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {Array.from({ length: Math.max(miscModpacks.length, 3) }).map((_, index) => {
-                    const theme = MISC_MODPACK_CARD_THEMES[index % MISC_MODPACK_CARD_THEMES.length];
-                    const topBackground = theme.variant === "first"
-                      ? `radial-gradient(120% 120% at 50% -8%, ${theme.primary} 0%, ${theme.secondary} 32%, rgba(4,4,10,0.98) 82%)`
-                      : `linear-gradient(180deg, ${theme.primary} 0%, ${theme.secondary} 58%, rgba(4,4,10,0.98) 100%)`;
+                          const gameVersion = modpack.mc_version || '1.20.1';
+                          
+                          const installedVersionId = await launcher.installModrinthModpack(
+                            modpack.id,
+                            modpack.name,
+                            gameVersion,
+                            (progress, status) => {
+                              setInstallProgress(progress * 100);
+                              setInstallStatus(status);
+                              setGameLogs(prev => [...prev.slice(-50), `[INFO] ${status}`]);
+                            }
+                          );
 
-                    return (
-                      <div
-                        key={`misc-modpack-page-skeleton-${index}`}
-                        className="relative min-h-[220px] overflow-hidden rounded-[28px] border"
-                        style={{
-                          background: 'linear-gradient(180deg, rgba(7,7,13,0.98) 0%, rgba(3,3,6,1) 100%)',
-                          borderColor: theme.edge,
-                          boxShadow: `0 28px 80px -48px ${theme.glow}`,
-                        }}
-                      >
-                        <div className="absolute inset-x-0 top-0 h-[76px]" style={{ background: topBackground }} />
-                        <div className="relative z-10 flex h-full flex-col px-5 pb-5 pt-[84px]">
-                          <div className="h-3.5 w-28 rounded-full bg-white/10 animate-pulse" />
-                          <div className="mt-2.5 h-7 w-3/4 rounded-2xl bg-white/10 animate-pulse" />
-                          <div className="mt-3 h-3.5 w-full rounded-full bg-white/10 animate-pulse" />
-                          <div className="mt-2 h-4 w-5/6 rounded-full bg-white/10 animate-pulse" />
-                          <div className="mt-auto flex items-end justify-between gap-4">
-                            <div className="h-3.5 w-24 rounded-full bg-white/10 animate-pulse" />
-                            <div className="h-8 w-24 rounded-full bg-white/15 animate-pulse" />
+                          setIsInstalling(false);
+                          setRunningLoader(null);
+                          setInstallProgress(0);
+                          setInstallStatus(`${modpack.name} installed!`);
+                          setGameLogs(prev => [...prev, `[INFO] ✓ ${modpack.name} installed successfully!`]);
+
+                          justInstalledVersionRef.current = installedVersionId;
+                          setActiveTab("home");
+
+                          const [installedModpacks, installedFabric, installedForge] = await Promise.all([
+                            launcher.getInstalledModpackVersions(),
+                            launcher.getInstalledFabricVersions(),
+                            launcher.getInstalledForgeVersions(),
+                          ]);
+                          setLapetusVersions(installedModpacks);
+                          setFabricVersions(installedFabric);
+                          setInstalledForgeVersions(installedForge);
+
+                          setSelectedVersion(installedVersionId);
+                          await loadAllMods(installedVersionId);
+
+                          setTimeout(() => {
+                            justInstalledVersionRef.current = null;
+                          }, 3000);
+                        } catch (error) {
+                          console.error(`Failed to install ${modpack.name}:`, error);
+                          setIsInstalling(false);
+                          setRunningLoader(null);
+                          setInstallProgress(0);
+                          setInstallStatus(`Failed to install ${modpack.name}: ${error}`);
+                          setGameLogs(prev => [...prev, `[ERROR] Failed to install ${modpack.name}: ${error}`]);
+                        }
+                      }}
+                      whileHover={{ scale: 1.02, transition: { duration: 0.1 } }}
+                      whileTap={{ scale: 0.98, transition: { duration: 0.1 } }}
+                      style={{ borderRadius: '1rem' }}
+                      className="cursor-pointer"
+                    >
+                      <div className="relative h-48 rounded-xl overflow-hidden bg-zinc-950 border border-zinc-800">
+                        {isInstalled && (
+                          <div className="absolute top-3 right-3 z-20 w-8 h-8 rounded-full bg-emerald-500 flex items-center justify-center shadow-lg">
+                            <Check className="w-5 h-5 text-white" />
+                          </div>
+                        )}
+                        {modpack.icon && (
+                          <div className="absolute left-4 top-4 z-20 h-10 w-10 overflow-hidden rounded-2xl border border-white/12 bg-black/45 shadow-[0_12px_28px_-12px_rgba(0,0,0,0.9)] backdrop-blur-sm">
+                            <img src={modpack.icon} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                          </div>
+                        )}
+                        {modpackBackdrop && (
+                          <img src={modpackBackdrop} alt={modpack.name} loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-black/52 to-black/95" />
+                        <div className="absolute inset-0 opacity-[0.12]" style={{ backgroundImage: 'url(/topography-white.svg)', backgroundRepeat: 'repeat', backgroundSize: '400px 400px' }} />
+                        
+                        <div className="relative z-10 flex h-full flex-col justify-end p-6 text-left">
+                          <p className="text-[10px] uppercase tracking-[0.28em] text-white/55">Modrinth Modpack</p>
+                          <h2 className="mt-2 text-3xl font-bold text-white tracking-wider drop-shadow-lg">{modpack.name}</h2>
+                          <p className="mt-2 max-w-[34ch] text-white/74 text-sm line-clamp-2">{modpack.description}</p>
+                          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[11px] uppercase tracking-[0.22em] text-white/48">
+                            <span>{modpack.mc_version ? `Minecraft ${modpack.mc_version}` : 'Latest'}</span>
+                            <span>{modpack.mods?.length || 0} mods</span>
                           </div>
                         </div>
                       </div>
-                    );
-                  })}
+                    </motion.div>
+                  );
+                })
+              ) : (
+                <div className="col-span-full flex flex-col items-center justify-center py-20 text-center">
+                  <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center mb-4">
+                    <Package className="w-8 h-8 text-white/20" />
+                  </div>
+                  <h3 className="text-white text-lg font-medium mb-2">No Modpacks Found</h3>
+                  <p className="text-zinc-500 text-sm max-w-sm">
+                    We couldn't find any modpacks matching your criteria. Try selecting a different version or clearing your search.
+                  </p>
                 </div>
               )}
             </div>
             
-            {/* Pagination Layer - Achievement Style Capsule with Dots */}
-            {!isLoadingMiscModpacks && miscModpackTotalHits > 3 && (
-              <div className="flex items-center justify-center gap-2 mt-4 pb-0">
-                {getVisiblePageIndices(miscModpackPage - 1, miscModpackPageCount).map((pageIndex) => (
-                  <button
-                    key={`misc-modpack-page-${pageIndex}`}
-                    onClick={() => navigateMiscModpackPage(pageIndex + 1)}
-                    className={`h-[3px] rounded-full transition-all duration-200 ${
-                      miscModpackPage - 1 === pageIndex
-                        ? 'w-8 bg-white shadow-[0_0_10px_rgba(255,255,255,0.6)]'
-                        : 'w-4 bg-white/40 hover:bg-white/60'
-                    }`}
-                    aria-label={`Go to modpack page ${pageIndex + 1}`}
-                  />
-                ))}
+            {/* Pagination Controls */}
+            {!isLoadingMiscModpacks && miscModpackTotalHits > 0 && (
+              <div className="mt-8 flex items-center justify-center gap-4">
+                <button
+                  onClick={() => setMiscModpackPage(p => Math.max(1, p - 1))}
+                  disabled={miscModpackPage === 1}
+                  className="px-4 py-2 bg-white/5 hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg text-sm text-white transition-colors"
+                >
+                  Previous
+                </button>
+                <span className="text-white/60 text-sm">
+                  Page {miscModpackPage} of {Math.max(1, Math.ceil(miscModpackTotalHits / 3))}
+                </span>
+                <button
+                  onClick={() => setMiscModpackPage(p => p + 1)}
+                  disabled={miscModpackPage >= Math.ceil(miscModpackTotalHits / 3)}
+                  className="px-4 py-2 bg-white/5 hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg text-sm text-white transition-colors"
+                >
+                  Next
+                </button>
               </div>
             )}
+            <div className="h-12" /> {/* Bottom spacing */}
           </div>
-        </div>
         </div>
       </div>
     );
@@ -10831,7 +10777,7 @@ export default function Launcher() {
                 {activeTab === "versions" && renderVersions()}
                 {activeTab === "hosting" && <ServerHosting />}
                 {activeTab === "partner" && renderPartner()}
-                {activeTab === "friends" && renderFriends()}
+
                 {activeTab === "servers" && (
                   <div className="flex-1 relative overflow-hidden">
                     <CursorGallery 
@@ -12009,6 +11955,14 @@ export default function Launcher() {
 
       {/* Hidden audio element for remote stream */}
       <audio ref={remoteAudioRef} autoPlay />
+      {/* Misc (Version Specific Modpacks) Drawer */}
+      <Drawer open={isMiscDrawerOpen} onOpenChange={setIsMiscDrawerOpen}>
+        <DrawerContent 
+          className="max-w-[1000px] w-full mx-auto p-0 border border-white/10 bg-transparent overflow-hidden [&>button]:hidden [&>div:first-child]:hidden shadow-2xl flex flex-col h-[75vh] text-zinc-200 !rounded-t-[24px] !rounded-b-none"
+        >
+          {renderFriends()}
+        </DrawerContent>
+      </Drawer>
     </TooltipProvider>
   );
 }

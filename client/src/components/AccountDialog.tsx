@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Drawer, DrawerContent } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
 import { 
   LogOut, FolderOpen, Search, ShieldCheck, Gamepad2, Settings, 
@@ -314,8 +314,11 @@ export function AccountDialog({ open, onOpenChange, account }: AccountDialogProp
   ];
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[950px] p-0 border border-white/10 bg-black overflow-hidden [&>button]:hidden rounded-[16px] shadow-2xl h-[700px] flex text-zinc-200" style={{ fontFamily: "'Inter', sans-serif", fontVariantNumeric: "slashed-zero" }}>
+    <Drawer open={open} onOpenChange={onOpenChange}>
+      <DrawerContent 
+        className="max-w-[950px] mx-auto p-0 border border-white/10 bg-[#0a0a0c] overflow-hidden [&>button]:hidden [&>div:first-child]:hidden shadow-2xl h-[560px] flex flex-row text-zinc-200 !rounded-t-[24px] !rounded-b-none" 
+        style={{ fontFamily: "'Inter', sans-serif", fontVariantNumeric: "slashed-zero" }}
+      >
         
         {/* Sidebar */}
         <div className="w-[280px] bg-black flex flex-col p-5 border-r border-white/5 relative">
@@ -580,7 +583,7 @@ export function AccountDialog({ open, onOpenChange, account }: AccountDialogProp
 
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+      </DrawerContent>
+    </Drawer>
   );
-}
+};

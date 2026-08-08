@@ -5140,6 +5140,11 @@ async fn create_offline_account(
 }
 
 #[tauri::command]
+async fn check_premium_username(username: String) -> Result<auth::PremiumNameCheck, String> {
+    Ok(auth::check_premium_username(&username).await)
+}
+
+#[tauri::command]
 async fn get_accounts(state: State<'_, AppState>) -> Result<Vec<AuthAccount>, String> {
     let mut auth_state = state.auth_state.lock().await;
 
@@ -6448,6 +6453,7 @@ fn main() {
             finish_startup_splash,
             complete_ms_login,
             create_offline_account,
+            check_premium_username,
             get_accounts,
             get_active_account,
             set_active_account,

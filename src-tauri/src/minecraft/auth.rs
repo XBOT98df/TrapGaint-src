@@ -714,6 +714,178 @@ pub fn create_offline_account_with_skin(
     }
 }
 
+/// Result of asking Mojang whether a username belongs to a paid account.
+///
+/// Offline accounts keep working on offline-mode ("cracked") servers no matter
+/// what name they use, but a name that belongs to a real paid account is a trap:
+/// servers that verify accounts - including cracked servers running premium
+/// auto-login proxies such as FastLogin - see a premium name, demand the real
+/// Microsoft session and kick the player with "You are not logged into your
+/// Minecraft account". Warning before the account is created is the only way to
+/// keep offline players out of that dead end.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PremiumNameCheck {
+    pub username: String,
+    /// `Some(true)` taken by a paid account, `Some(false)` free,
+    /// `None` the lookup could not be completed (offline, rate limited, ...).
+    pub premium: Option<bool>,
+    /// The exact casing Mojang reports, e.g. "DragonClient" for "dragonclient".
+    pub premium_name: Option<String>,
+    pub premium_uuid: Option<String>,
+    /// Why the lookup failed, when `premium` is `None`.
+    pub error: Option<String>,
+}
+
+impl PremiumNameCheck {
+    fn unknown(username: &str, error: impl Into<String>) -> Self {
+        Self {
+            username: username.to_string(),
+            premium: None,
+            premium_name: None,
+            premium_uuid: None,
+            error: Some(error.into()),
+        }
+    }
+
+    fn free(username: &str) -> Self {
+        Self {
+            username: username.to_string(),
+            premium: Some(false),
+            premium_name: None,
+            premium_uuid: None,
+            error: None,
+        }
+    }
+}
+
+static PREMIUM_NAME_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, PremiumNameCheck)>>,
+> = std::sync::OnceLock::new();
+
+const PREMIUM_NAME_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Whether Mojang could ever have issued this name (3-16 of `[A-Za-z0-9_]`).
+/// Anything else cannot belong to a paid account, so no lookup is needed.
+fn is_possible_mojang_name(username: &str) -> bool {
+    let len = username.chars().count();
+    len >= 3
+        && len <= 16
+        && username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Check whether `username` belongs to a paid Minecraft account.
+///
+/// Never fails: a lookup that cannot be completed comes back with
+/// `premium: None` so the caller can let the player continue instead of
+/// blocking account creation on Mojang being reachable.
+pub async fn check_premium_username(username: &str) -> PremiumNameCheck {
+    let trimmed = username.trim();
+    if !is_possible_mojang_name(trimmed) {
+        return PremiumNameCheck::free(trimmed);
+    }
+
+    let cache_key = trimmed.to_lowercase();
+    let cache = PREMIUM_NAME_CACHE.get_or_init(Default::default);
+    if let Ok(guard) = cache.lock() {
+        if let Some((stored_at, cached)) = guard.get(&cache_key) {
+            if stored_at.elapsed() < PREMIUM_NAME_CACHE_TTL {
+                let mut hit = cached.clone();
+                hit.username = trimmed.to_string();
+                return hit;
+            }
+        }
+    }
+
+    let result = lookup_premium_username(trimmed).await;
+    // Only cache answers, never "could not check" - the network may come back.
+    if result.premium.is_some() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(cache_key, (std::time::Instant::now(), result.clone()));
+        }
+    }
+    result
+}
+
+async fn lookup_premium_username(username: &str) -> PremiumNameCheck {
+    let client = match reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(4))
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => return PremiumNameCheck::unknown(username, format!("HTTP client error: {}", e)),
+    };
+
+    // The services endpoint is the current one; api.mojang.com is kept as a
+    // fallback because it is rate limited separately.
+    let endpoints = [
+        format!(
+            "https://api.minecraftservices.com/minecraft/profile/lookup/name/{}",
+            username
+        ),
+        format!(
+            "https://api.mojang.com/users/profiles/minecraft/{}",
+            username
+        ),
+    ];
+
+    let mut last_error = String::from("Username lookup unavailable");
+    for url in endpoints {
+        let response = match client.get(&url).send().await {
+            Ok(response) => response,
+            Err(e) => {
+                last_error = format!("Username lookup failed: {}", e);
+                continue;
+            }
+        };
+
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::NO_CONTENT {
+            return PremiumNameCheck::free(username);
+        }
+        if !status.is_success() {
+            last_error = format!("Username lookup returned HTTP {}", status.as_u16());
+            continue;
+        }
+
+        let value: serde_json::Value = match response.json().await {
+            Ok(value) => value,
+            Err(e) => {
+                last_error = format!("Username lookup returned bad JSON: {}", e);
+                continue;
+            }
+        };
+
+        let id = value
+            .get("id")
+            .and_then(|id| id.as_str())
+            .map(|id| id.trim().replace('-', "").to_lowercase())
+            .filter(|id| id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()));
+        let name = value
+            .get("name")
+            .and_then(|name| name.as_str())
+            .map(|name| name.to_string());
+
+        match id {
+            Some(id) => {
+                return PremiumNameCheck {
+                    username: username.to_string(),
+                    premium: Some(true),
+                    premium_name: name,
+                    premium_uuid: Some(id),
+                    error: None,
+                }
+            }
+            // A 200 without a usable id means the name is not registered.
+            None => return PremiumNameCheck::free(username),
+        }
+    }
+
+    PremiumNameCheck::unknown(username, last_error)
+}
+
 /// Refresh Microsoft token if expired
 pub async fn refresh_token_if_needed(account: &mut AuthAccount) -> Result<bool, String> {
     if account.is_offline {
@@ -2090,4 +2262,44 @@ pub async fn get_xbox_profiles_by_xuids(
         friends.len()
     );
     Ok(friends)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_real_minecraft_names_get_looked_up() {
+        assert!(is_possible_mojang_name("Dragonclient"));
+        assert!(is_possible_mojang_name("a_b"));
+        assert!(is_possible_mojang_name("0123456789abcdef"));
+        // Too short, too long, spaces and non-ascii can never be paid accounts.
+        assert!(!is_possible_mojang_name("ab"));
+        assert!(!is_possible_mojang_name("0123456789abcdefg"));
+        assert!(!is_possible_mojang_name("has space"));
+        assert!(!is_possible_mojang_name("dragón"));
+        assert!(!is_possible_mojang_name("hi-there"));
+    }
+
+    #[tokio::test]
+    async fn impossible_names_are_reported_free_without_network() {
+        let check = check_premium_username("  ab  ").await;
+        assert_eq!(check.premium, Some(false));
+        assert!(check.error.is_none());
+    }
+
+    /// Offline UUIDs must match what a server computes for the same name
+    /// (`UUID.nameUUIDFromBytes("OfflinePlayer:<name>")`), otherwise offline
+    /// players lose their identity - and their inventory - between joins.
+    #[test]
+    fn offline_uuid_matches_vanilla_offline_uuid() {
+        assert_eq!(
+            create_offline_account("Notch").uuid,
+            "b50ad385829d3141a2167e7d7539ba7f"
+        );
+        assert_eq!(
+            create_offline_account("Dragonclient").uuid,
+            "4ed731a6738f3ba1aa62e6deaf44c50e"
+        );
+    }
 }

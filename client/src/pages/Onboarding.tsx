@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Loader2, ChevronRight, Play, Plus } from "lucide-react";
+import { Loader2, ChevronRight, Play, Plus, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AnimatedInput } from "@/components/ui/animated-input";
 import { Logo } from "@/components/ui/logo";
@@ -132,6 +132,17 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
   const [bgIndex, setBgIndex] = useState(0);
   const [shakeError, setShakeError] = useState(false);
   const [showContent, setShowContent] = useState(false);
+
+  // Premium-name guard: an offline login using a name that belongs to a paid
+  // account is rejected by every server that verifies accounts (including
+  // cracked servers with premium auto-login) with "You are not logged into your
+  // Minecraft account", so the name is checked before the account is created.
+  const [nameCheck, setNameCheck] = useState<{
+    status: "idle" | "checking" | "free" | "premium" | "unknown";
+    name: string;
+    premiumName?: string;
+  }>({ status: "idle", name: "" });
+  const [premiumNameAck, setPremiumNameAck] = useState("");
   
   // Preferences step state
   const [currentQuestion, setCurrentQuestion] = useState(0);
@@ -199,6 +210,83 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
   }, []);
 
   useEffect(() => { loadExistingAccounts(); }, []);
+
+  // Debounced premium-name lookup while an offline username is being typed.
+  useEffect(() => {
+    if (authMode !== "offline" && authMode !== "dragon") return;
+    const trimmed = offlineUsername.trim();
+    if (trimmed.length < 3) {
+      setNameCheck({ status: "idle", name: trimmed });
+      return;
+    }
+
+    setNameCheck({ status: "checking", name: trimmed });
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const result = await launcher.checkPremiumUsername(trimmed);
+      if (cancelled) return;
+      setNameCheck({
+        status: result.premium === true ? "premium" : result.premium === false ? "free" : "unknown",
+        name: trimmed,
+        premiumName: result.premium_name || trimmed,
+      });
+    }, 500);
+
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [offlineUsername, authMode]);
+
+  const trimmedOfflineUsername = offlineUsername.trim();
+  const nameCheckMatchesInput =
+    nameCheck.name.toLowerCase() === trimmedOfflineUsername.toLowerCase();
+  const premiumNameAcknowledged =
+    premiumNameAck.toLowerCase() === trimmedOfflineUsername.toLowerCase();
+  // Logging in is only held back while the name is known-premium and the player
+  // has not chosen to continue regardless. A failed lookup never blocks.
+  const premiumNameBlocked =
+    nameCheck.status === "premium" && nameCheckMatchesInput && !premiumNameAcknowledged;
+
+  const renderPremiumNameWarning = () => {
+    if (nameCheck.status !== "premium" || !nameCheckMatchesInput) return null;
+    const shownName = nameCheck.premiumName || trimmedOfflineUsername;
+
+    return (
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95 }}
+        animate={{ opacity: 1, scale: 1 }}
+        className="mt-3 p-3 bg-amber-500/10 border border-amber-500/25 rounded-2xl text-left"
+      >
+        <div className="flex gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-2">
+            <p className="text-sm text-amber-200">
+              <span className="font-semibold">{shownName}</span> is a paid Minecraft account.
+              Servers that verify accounts will refuse an offline login with this name and show
+              "You are not logged into your Minecraft account". Singleplayer and offline-mode
+              (cracked) servers still work.
+            </p>
+            {premiumNameAcknowledged ? (
+              <p className="text-xs text-amber-300/70">Continuing with this name.</p>
+            ) : (
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setPremiumNameAck(trimmedOfflineUsername)}
+                  className="text-xs px-3 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 transition-colors"
+                >
+                  Use it anyway
+                </button>
+                <button
+                  onClick={() => { setOfflineUsername(""); setPremiumNameAck(""); setAuthError(""); }}
+                  className="text-xs px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-zinc-300 transition-colors"
+                >
+                  Pick another name
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </motion.div>
+    );
+  };
 
   const loadExistingAccounts = async () => {
     try {
@@ -284,7 +372,16 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
       setTimeout(() => setShakeError(false), 500);
       return;
     }
-    
+
+    if (premiumNameBlocked) {
+      setAuthError(
+        `"${nameCheck.premiumName || offlineUsername.trim()}" belongs to a paid Minecraft account - servers that verify accounts will reject it. Choose another name, or use it anyway.`
+      );
+      setShakeError(true);
+      setTimeout(() => setShakeError(false), 500);
+      return;
+    }
+
     setIsAuthenticating(true);
     setAuthError("");
     
@@ -404,7 +501,16 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
       setTimeout(() => setShakeError(false), 500);
       return;
     }
-    
+
+    if (premiumNameBlocked) {
+      setAuthError(
+        `"${nameCheck.premiumName || offlineUsername.trim()}" belongs to a paid Minecraft account - servers that verify accounts will reject it. Choose another name, or use it anyway.`
+      );
+      setShakeError(true);
+      setTimeout(() => setShakeError(false), 500);
+      return;
+    }
+
     setIsAuthenticating(true);
     setAuthError("");
     
@@ -449,15 +555,27 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
   };
 
   // Auto-detection timer for TrapGaint - placed after handleDragonLogin is defined
+  // Waits for the premium-name check to settle so the auto-login never creates
+  // an account with a name that servers will reject.
   useEffect(() => {
-    if (authMode === "dragon" && offlineUsername.trim().length >= 3 && !isAuthenticating) {
+    const settled =
+      nameCheckMatchesInput &&
+      (nameCheck.status === "free" ||
+        nameCheck.status === "unknown" ||
+        (nameCheck.status === "premium" && premiumNameAcknowledged));
+    if (
+      authMode === "dragon" &&
+      offlineUsername.trim().length >= 3 &&
+      !isAuthenticating &&
+      settled
+    ) {
       const timer = setTimeout(() => {
         handleDragonLogin();
       }, 4000);
-      
+
       return () => clearTimeout(timer);
     }
-  }, [offlineUsername, authMode, isAuthenticating]);
+  }, [offlineUsername, authMode, isAuthenticating, nameCheck, nameCheckMatchesInput, premiumNameAcknowledged]);
 
   const handleQuickLogin = async (account: AuthAccount) => {
     setIsAuthenticating(true);
@@ -960,7 +1078,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
                   </Button>
                   
                   {authError && (
-                    <motion.div 
+                    <motion.div
                       initial={{ opacity: 0, scale: 0.95 }}
                       animate={{ opacity: 1, scale: 1 }}
                       className="mt-3 p-3 bg-red-500/10 border border-red-500/20 rounded-2xl"
@@ -968,7 +1086,9 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
                       <p className="text-sm text-red-400">{authError}</p>
                     </motion.div>
                   )}
-                  
+
+                  {renderPremiumNameWarning()}
+
                   <p className="text-xs text-zinc-500 text-center mt-4">
                     New user? Account will be created automatically
                   </p>
@@ -1021,7 +1141,9 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
                   </Button>
                   
                   {authError && <div className="mt-3 p-3 bg-red-500/10 border border-red-500/20 rounded-2xl"><p className="text-sm text-red-400">{authError}</p></div>}
-                  
+
+                  {renderPremiumNameWarning()}
+
                   <p className="text-xs text-zinc-500 text-center mt-4">
                     New user? Account will be created automatically
                   </p>
@@ -1136,6 +1258,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
                 <span className="text-sm">Creating account...</span>
               </div>
             )}
+            {renderPremiumNameWarning()}
           </div>
           
           {authError && (
